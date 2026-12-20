@@ -22,12 +22,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 /** UI state rendered by [HomeScreen]. */
 data class HomeUiState(
   val executionState: ExecutionState = ExecutionState.Idle,
+  val isLoadingRules: Boolean = true,
   val enabledRuleCount: Int = 0,
   val totalRuleCount: Int = 0,
   val lastRunSummary: LastRunSummary? = null,
@@ -49,15 +51,19 @@ class HomeViewModel(
 
   private val refreshedExecutionState = MutableStateFlow(ExecutionTracker.state.value)
   private val isIgnoringBatteryOptimizations = MutableStateFlow(true)
+  private val rulesLoaded = MutableStateFlow(false)
+
+  private val trackedRules = ruleRepository.rules.onEach { rulesLoaded.value = true }
 
   val uiState: StateFlow<HomeUiState> =
     combine(
         ExecutionTracker.state,
         refreshedExecutionState,
-        ruleRepository.rules,
+        trackedRules,
         appPreferences.lastRunSummary,
         appPreferences.batteryBannerDismissed,
         isIgnoringBatteryOptimizations,
+        rulesLoaded,
       ) { values ->
         val liveExecution = values[0] as ExecutionState
         val resumedSnapshot = values[1] as ExecutionState
@@ -66,6 +72,7 @@ class HomeViewModel(
         val persistedSummary = values[3] as LastRunSummary?
         val bannerDismissed = values[4] as Boolean
         val ignoringBattery = values[5] as Boolean
+        val hasLoadedRules = values[6] as Boolean
 
         val effectiveExecution =
           if (liveExecution is ExecutionState.Idle && resumedSnapshot !is ExecutionState.Idle) {
@@ -84,12 +91,13 @@ class HomeViewModel(
                 failed = finished.failed,
                 durationMs = finished.durationMs,
                 cancelled = finished.cancelled,
-                finishedAtEpochMillis = 0L,
+                finishedAtEpochMillis = finished.finishedAtEpochMillis,
               )
             }
 
         HomeUiState(
           executionState = effectiveExecution,
+          isLoadingRules = !hasLoadedRules,
           enabledRuleCount = rules.count { it.enabled },
           totalRuleCount = rules.size,
           lastRunSummary = effectiveSummary,
@@ -103,8 +111,12 @@ class HomeViewModel(
         initialValue = HomeUiState(executionState = ExecutionTracker.state.value),
       )
 
-  /** Re-reads [ExecutionTracker.state] and battery optimization status (called on ON_RESUME). */
+  /**
+   * Resets stale [ExecutionState.Finished] entries older than 10 minutes, then re-reads
+   * [ExecutionTracker.state] and battery optimization status (called on ON_RESUME).
+   */
   fun refreshSystemState(context: Context) {
+    ExecutionTracker.resetIfStale()
     refreshedExecutionState.value = ExecutionTracker.state.value
     val powerManager = context.getSystemService(Context.POWER_SERVICE) as PowerManager
     isIgnoringBatteryOptimizations.value =

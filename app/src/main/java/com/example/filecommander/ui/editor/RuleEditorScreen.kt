@@ -65,6 +65,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
 import com.example.filecommander.data.ConflictPolicy
 import com.example.filecommander.ui.common.FolderPickerDialog
+import com.example.filecommander.ui.common.isDestinationInsideSource
 import com.example.filecommander.ui.common.toSummaryLabel
 
 private enum class ActiveFolderPicker {
@@ -86,6 +87,15 @@ fun RuleEditorScreen(
   var activePicker by remember { mutableStateOf(ActiveFolderPicker.NONE) }
   var showConditionSheet by remember { mutableStateOf(false) }
   var showDiscardDialog by remember { mutableStateOf(false) }
+  var showLoopWarningDialog by remember { mutableStateOf(false) }
+
+  val handleSaveClick: () -> Unit = {
+    if (isDestinationInsideSource(uiState.destinationFolder, uiState.sourceFolders)) {
+      showLoopWarningDialog = true
+    } else {
+      viewModel.save()
+    }
+  }
 
   LaunchedEffect(uiState.saved) {
     if (uiState.saved) {
@@ -136,7 +146,7 @@ fun RuleEditorScreen(
             )
           } else {
             IconButton(
-              onClick = { viewModel.save() },
+              onClick = handleSaveClick,
               enabled = uiState.isValid,
               modifier = Modifier.testTag("editor_save_button"),
             ) {
@@ -472,6 +482,30 @@ fun RuleEditorScreen(
       dismissButton = {
         TextButton(onClick = { showDiscardDialog = false }) {
           Text(text = stringResource(R.string.editor_keep_editing))
+        }
+      },
+    )
+  }
+
+  if (showLoopWarningDialog) {
+    AlertDialog(
+      onDismissRequest = { showLoopWarningDialog = false },
+      title = { Text(text = stringResource(R.string.editor_loop_warning_title)) },
+      text = { Text(text = stringResource(R.string.editor_loop_warning_body)) },
+      confirmButton = {
+        TextButton(
+          onClick = {
+            showLoopWarningDialog = false
+            viewModel.save()
+          },
+          modifier = Modifier.testTag("editor_confirm_loop_save"),
+        ) {
+          Text(text = stringResource(R.string.editor_loop_save_anyway))
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { showLoopWarningDialog = false }) {
+          Text(text = stringResource(R.string.common_cancel))
         }
       },
     )

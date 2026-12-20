@@ -24,6 +24,8 @@ import com.example.filecommander.data.LastRunSummary
 import com.example.filecommander.data.ServiceLocator
 import com.example.filecommander.engine.ExecutionState
 import com.example.filecommander.engine.ExecutionTracker
+import com.example.filecommander.engine.FailedFileDetail
+import com.example.filecommander.engine.FileResult
 import com.example.filecommander.engine.compileRule
 import com.example.filecommander.engine.execute
 import java.util.concurrent.atomic.AtomicBoolean
@@ -108,6 +110,7 @@ class FileManagementService : Service() {
         try {
           val enabledRules = ServiceLocator.ruleRepository.rules.first().filter { it.enabled }
           val compiledRules = enabledRules.map { compileRule(it) }
+          val failedFiles = mutableListOf<FailedFileDetail>()
 
           val summary =
             execute(
@@ -126,10 +129,17 @@ class FileManagementService : Service() {
                 ExecutionTracker.state.value = runningState
                 notifySafely(PROGRESS_NOTIFICATION_ID, buildProgressNotification(runningState))
               },
-              onFileResult = { /* Per-file history can be wired to a log store later. */ },
+              onFileResult = { result ->
+                if (result is FileResult.Failed && failedFiles.size < MAX_CAPTURED_FAILURES) {
+                  failedFiles.add(
+                    FailedFileDetail(path = result.source.toString(), reason = result.error)
+                  )
+                }
+              },
               isCancelled = { cancelRequested.get() },
             )
 
+          val finishedAt = System.currentTimeMillis()
           val finishedState =
             ExecutionState.Finished(
               total = summary.total,
@@ -138,6 +148,8 @@ class FileManagementService : Service() {
               failed = summary.failed,
               durationMs = summary.durationMs,
               cancelled = summary.cancelled,
+              failedFiles = failedFiles.toList(),
+              finishedAtEpochMillis = finishedAt,
             )
           ServiceLocator.appPreferences.saveLastRunSummary(
             LastRunSummary(
@@ -147,7 +159,7 @@ class FileManagementService : Service() {
               failed = summary.failed,
               durationMs = summary.durationMs,
               cancelled = summary.cancelled,
-              finishedAtEpochMillis = System.currentTimeMillis(),
+              finishedAtEpochMillis = finishedAt,
             )
           )
           ExecutionTracker.state.value = finishedState
@@ -362,6 +374,7 @@ class FileManagementService : Service() {
 
     private const val WAKE_LOCK_TAG = "filecommander:run"
     private const val WAKE_LOCK_TIMEOUT_MS = 30L * 60L * 1000L
+    private const val MAX_CAPTURED_FAILURES = 100
 
     /** Starts [FileManagementService] in the foreground to run all enabled rules. */
     fun start(context: Context) {

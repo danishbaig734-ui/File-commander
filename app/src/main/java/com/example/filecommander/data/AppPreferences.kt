@@ -63,7 +63,7 @@ class DataStoreAppPreferences(
 
   override val lastRunSummary: Flow<LastRunSummary?> =
     safeData.map { prefs ->
-      val raw = prefs[LAST_RUN_SUMMARY_KEY]
+      val raw = prefs[LAST_RUN_SUMMARY_KEY] ?: prefs[LEGACY_LAST_RUN_SUMMARY_KEY]
       if (raw.isNullOrBlank()) {
         null
       } else {
@@ -85,6 +85,8 @@ class DataStoreAppPreferences(
     val BATTERY_BANNER_DISMISSED_KEY: Preferences.Key<Boolean> =
       booleanPreferencesKey("battery_banner_dismissed")
     val LAST_RUN_SUMMARY_KEY: Preferences.Key<String> =
+      stringPreferencesKey("last_run_summary")
+    private val LEGACY_LAST_RUN_SUMMARY_KEY: Preferences.Key<String> =
       stringPreferencesKey("last_run_summary_json")
   }
 }

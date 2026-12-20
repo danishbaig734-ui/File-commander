@@ -70,6 +70,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.BuildConfig
 import com.example.R
 import com.example.filecommander.data.Rule
 import com.example.filecommander.ui.common.formatShortFolderPath
@@ -84,6 +85,7 @@ fun RulesListScreen(
   viewModel: RulesListViewModel = viewModel(factory = RulesListViewModel.Factory),
 ) {
   val rules by viewModel.rules.collectAsStateWithLifecycle()
+  val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
   val runningDryRunRuleId by viewModel.runningDryRunRuleId.collectAsStateWithLifecycle()
   val snackbarHostState = remember { SnackbarHostState() }
   var pendingDeleteRule by remember { mutableStateOf<Rule?>(null) }
@@ -105,6 +107,16 @@ fun RulesListScreen(
             text = stringResource(R.string.rules_title),
             style = MaterialTheme.typography.headlineSmall,
           )
+        },
+        actions = {
+          if (BuildConfig.DEBUG) {
+            TextButton(
+              onClick = { viewModel.seedSampleRules() },
+              modifier = Modifier.heightIn(min = 48.dp).testTag("rules_sample_data_button"),
+            ) {
+              Text(text = stringResource(R.string.rules_sample_data))
+            }
+          }
         },
         colors =
           TopAppBarDefaults.topAppBarColors(
@@ -132,12 +144,19 @@ fun RulesListScreen(
       modifier = Modifier.fillMaxSize().padding(innerPadding),
       contentAlignment = Alignment.TopCenter,
     ) {
-      if (rules.isEmpty()) {
-        EmptyRulesState(
-          onCreateRule = onCreateRule,
-          modifier = Modifier.widthIn(max = 600.dp).fillMaxSize().padding(24.dp),
-        )
-      } else {
+      when {
+        isLoading -> {
+          Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(modifier = Modifier.testTag("rules_loading_indicator"))
+          }
+        }
+        rules.isEmpty() -> {
+          EmptyRulesState(
+            onCreateRule = onCreateRule,
+            modifier = Modifier.widthIn(max = 600.dp).fillMaxSize().padding(24.dp),
+          )
+        }
+        else -> {
         LazyColumn(
           modifier = Modifier.widthIn(max = 600.dp).fillMaxSize().testTag("rules_lazy_column"),
           contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
@@ -155,6 +174,7 @@ fun RulesListScreen(
               onDryRun = { viewModel.runDryRun(rule) },
             )
           }
+        }
         }
       }
     }

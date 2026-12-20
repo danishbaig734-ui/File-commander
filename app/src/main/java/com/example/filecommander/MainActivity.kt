@@ -1,5 +1,6 @@
 package com.example.filecommander
 
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -24,31 +25,50 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.filecommander.engine.ExecutionTracker
 import com.example.filecommander.permissions.PermissionManager
+import com.example.filecommander.tile.TileRunnerService
 import com.example.filecommander.ui.FileCommanderApp
 import com.example.filecommander.ui.onboarding.OnboardingScreen
 import com.example.filecommander.ui.theme.FileCommanderTheme
+import kotlinx.coroutines.flow.MutableStateFlow
 
 class MainActivity : ComponentActivity() {
+  private val onboardingRequest = MutableStateFlow(false)
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
+    ExecutionTracker.resetIfStale()
+    consumeOnboardingExtra(intent)
 
     setContent {
       val context = LocalContext.current
       val permissionManager = remember { PermissionManager(context) }
       val permissionState by permissionManager.state.collectAsStateWithLifecycle()
+      val requestedOnboarding by onboardingRequest.collectAsStateWithLifecycle()
 
       // Keep users in onboarding until All Files Access is granted and they tap Continue
       var onboardingDismissed by
-        rememberSaveable { mutableStateOf(permissionManager.isAllFilesAccessGranted()) }
+        rememberSaveable {
+          mutableStateOf(permissionManager.isAllFilesAccessGranted() && !requestedOnboarding)
+        }
 
-      // Re-check permissions whenever the user returns from system Settings
+      // Open onboarding whenever a Quick Settings tile or intent requests show_onboarding=true
+      LaunchedEffect(requestedOnboarding) {
+        if (requestedOnboarding) {
+          onboardingDismissed = false
+          onboardingRequest.value = false
+        }
+      }
+
+      // Re-check permissions and stale execution states whenever returning to the app
       val lifecycleOwner = LocalLifecycleOwner.current
       DisposableEffect(lifecycleOwner, permissionManager) {
         val observer = LifecycleEventObserver { _, event ->
           if (event == Lifecycle.Event.ON_RESUME) {
             permissionManager.refresh()
+            ExecutionTracker.resetIfStale()
           }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -116,6 +136,19 @@ class MainActivity : ComponentActivity() {
           }
         }
       }
+    }
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    consumeOnboardingExtra(intent)
+  }
+
+  private fun consumeOnboardingExtra(intent: Intent?) {
+    if (intent?.getBooleanExtra(TileRunnerService.EXTRA_SHOW_ONBOARDING, false) == true) {
+      onboardingRequest.value = true
+      intent.removeExtra(TileRunnerService.EXTRA_SHOW_ONBOARDING)
     }
   }
 }

@@ -43,8 +43,10 @@ data class ExecutionSummary(
 
 private data class PlannedRuleMoves(val rule: CompiledRule, val files: List<Path>)
 
-private const val LARGE_SET_THRESHOLD = 500
-private const val LARGE_SET_PROGRESS_BATCH = 50
+private const val MEDIUM_SET_THRESHOLD = 500
+private const val MEDIUM_SET_PROGRESS_BATCH = 50
+private const val VERY_LARGE_SET_THRESHOLD = 10_000
+private const val VERY_LARGE_SET_PROGRESS_BATCH = 25
 
 /**
  * Executes a list of [CompiledRule]s on [Dispatchers.IO].
@@ -81,7 +83,12 @@ suspend fun execute(
     }
 
     val total = plannedMoves.sumOf { it.files.size }
-    val progressBatchSize = if (total > LARGE_SET_THRESHOLD) LARGE_SET_PROGRESS_BATCH else 1
+    val progressBatchSize =
+      when {
+        total > VERY_LARGE_SET_THRESHOLD -> VERY_LARGE_SET_PROGRESS_BATCH
+        total > MEDIUM_SET_THRESHOLD -> MEDIUM_SET_PROGRESS_BATCH
+        else -> 1
+      }
 
     var completed = 0
     var moved = 0
@@ -146,43 +153,52 @@ suspend fun execute(
           break@outer
         }
 
-        val normalizedSource = source.toAbsolutePath().normalize()
-        val originalName = normalizedSource.fileName?.toString().orEmpty()
-        val defaultTarget = destinationDir.resolve(originalName)
+        val fallbackName = source.fileName?.toString().orEmpty()
+        try {
+          val normalizedSource = source.toAbsolutePath().normalize()
+          val originalName = normalizedSource.fileName?.toString().orEmpty()
 
-        if (normalizedSource == defaultTarget) {
-          skipped++
-          completed++
-          onFileResult(FileResult.Skipped(source = normalizedSource, reason = "Already in destination"))
-          emitProgress(currentFile = originalName, ruleName = rule.ruleName)
-          continue
-        }
-
-        val originalKey = originalName.lowercase(Locale.ROOT)
-        val target: Path =
-          when (rule.conflictPolicy) {
-            ConflictPolicy.SKIP -> {
-              if (originalKey in existingNames) {
-                skipped++
-                completed++
-                onFileResult(
-                  FileResult.Skipped(source = normalizedSource, reason = "Target file already exists")
-                )
-                emitProgress(currentFile = originalName, ruleName = rule.ruleName)
-                continue
-              }
-              defaultTarget
-            }
-
-            ConflictPolicy.OVERWRITE -> defaultTarget
-
-            ConflictPolicy.RENAME -> {
-              val resolvedName = resolveUniqueFileName(originalName, existingNames)
-              destinationDir.resolve(resolvedName)
-            }
+          if (Files.isSymbolicLink(normalizedSource)) {
+            skipped++
+            onFileResult(FileResult.Skipped(source = normalizedSource, reason = "symbolic link"))
+            continue
           }
 
-        try {
+          val defaultTarget = destinationDir.resolve(originalName)
+
+          if (normalizedSource == defaultTarget) {
+            skipped++
+            onFileResult(
+              FileResult.Skipped(source = normalizedSource, reason = "already in destination")
+            )
+            continue
+          }
+
+          val originalKey = originalName.lowercase(Locale.ROOT)
+          val target: Path =
+            when (rule.conflictPolicy) {
+              ConflictPolicy.SKIP -> {
+                if (originalKey in existingNames) {
+                  skipped++
+                  onFileResult(
+                    FileResult.Skipped(
+                      source = normalizedSource,
+                      reason = "Target file already exists",
+                    )
+                  )
+                  continue
+                }
+                defaultTarget
+              }
+
+              ConflictPolicy.OVERWRITE -> defaultTarget
+
+              ConflictPolicy.RENAME -> {
+                val resolvedName = resolveUniqueFileName(originalName, existingNames)
+                destinationDir.resolve(resolvedName)
+              }
+            }
+
           moveWithAtomicFallback(
             source = normalizedSource,
             target = target,
@@ -199,13 +215,13 @@ suspend fun execute(
           failed++
           onFileResult(
             FileResult.Failed(
-              source = normalizedSource,
+              source = source,
               error = e.message ?: e::class.simpleName ?: "Move failed",
             )
           )
         } finally {
           completed++
-          emitProgress(currentFile = originalName, ruleName = rule.ruleName)
+          emitProgress(currentFile = fallbackName, ruleName = rule.ruleName)
         }
       }
     }

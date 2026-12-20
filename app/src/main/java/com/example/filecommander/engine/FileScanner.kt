@@ -43,6 +43,7 @@ fun scan(compiledRule: CompiledRule): List<Path> {
           val candidate = iterator.next()
           val fileName = candidate.fileName?.toString() ?: continue
           if (fileName.startsWith(".")) continue
+          if (Files.isSymbolicLink(candidate)) continue
           if (Files.isDirectory(candidate)) continue
           if (!compiledRule.predicate(candidate)) continue
           matches.add(candidate.toAbsolutePath().normalize())

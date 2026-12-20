@@ -176,4 +176,25 @@
     <string name="folder_picker_error_body">Android restricted access to this directory. Choose another folder.</string>
     <string name="folder_picker_empty_title">No subfolders here</string>
     <string name="folder_picker_empty_body">You can still select this folder using the button below.</string>
+
+    <!-- Quick Settings Tile -->
+    <string name="tile_label_default">File Commander</string>
+    <string name="tile_label_stop">Stop File Commander</string>
+    <string name="tile_grant_access_toast">Grant All Files Access first</string>
+    <string name="tile_fallback_title">Open File Commander to start</string>
+    <string name="tile_fallback_body">Android restricted starting the move from the background. Tap to open the app and run your rules.</string>
+
+    <!-- Production Polish -->
+    <string name="home_last_run_done_relative">Last run: moved %1$d, skipped %2$d, failed %3$d — %4$s</string>
+    <string name="home_last_run_cancelled_relative">Last run cancelled: moved %1$d of %2$d — %3$s</string>
+    <string name="home_enable_rule_hint">Enable a rule to run</string>
+    <string name="home_failed_files_header">Failed files (%1$d)</string>
+    <string name="home_failed_files_empty_detail">Details unavailable for older runs.</string>
+    <string name="cd_run_now_button">Run enabled file rules now</string>
+    <string name="cd_grant_access_button">Grant All Files Access permission</string>
+    <string name="cd_cancel_run_button">Cancel the active file move run</string>
+    <string name="rules_sample_data">Sample data</string>
+    <string name="editor_loop_warning_title">Possible file loop</string>
+    <string name="editor_loop_warning_body">Destination is inside a source folder — files may loop. Save anyway?</string>
+    <string name="editor_loop_save_anyway">Save anyway</string>
 </resources>

@@ -36,6 +36,8 @@ import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.PauseCircle
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -47,6 +49,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -54,9 +57,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -66,12 +73,15 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.filecommander.data.LastRunSummary
 import com.example.filecommander.engine.ExecutionState
+import com.example.filecommander.ui.common.formatRelativeAge
 import java.util.Locale
 
 @Composable
@@ -141,6 +151,7 @@ fun HomeScreen(
               CircularHeroAction(
                 label = stringResource(R.string.home_grant_access_cta),
                 helperText = stringResource(R.string.home_grant_access_hint),
+                accessibilityLabel = stringResource(R.string.cd_grant_access_button),
                 icon = Icons.Rounded.FolderOpen,
                 enabled = true,
                 isWarningStyle = true,
@@ -178,21 +189,32 @@ fun HomeScreen(
             }
 
             else -> {
-              val canRun = uiState.enabledRuleCount > 0
-              CircularHeroAction(
-                label = stringResource(R.string.home_run_now),
-                helperText =
-                  if (canRun) {
-                    null
-                  } else {
-                    stringResource(R.string.home_run_disabled_hint)
-                  },
-                icon = Icons.Rounded.PlayArrow,
-                enabled = canRun,
-                isWarningStyle = false,
-                onClick = onRunNow,
-                testTag = "home_run_now_button",
-              )
+              if (uiState.isLoadingRules) {
+                Box(
+                  modifier = Modifier.size(212.dp),
+                  contentAlignment = Alignment.Center,
+                ) {
+                  CircularProgressIndicator()
+                }
+              } else {
+                val canRun = uiState.enabledRuleCount > 0
+                val helperText =
+                  when {
+                    canRun -> null
+                    uiState.totalRuleCount > 0 -> stringResource(R.string.home_enable_rule_hint)
+                    else -> stringResource(R.string.home_run_disabled_hint)
+                  }
+                CircularHeroAction(
+                  label = stringResource(R.string.home_run_now),
+                  helperText = helperText,
+                  accessibilityLabel = stringResource(R.string.cd_run_now_button),
+                  icon = Icons.Rounded.PlayArrow,
+                  enabled = canRun,
+                  isWarningStyle = false,
+                  onClick = onRunNow,
+                  testTag = "home_run_now_button",
+                )
+              }
             }
           }
         }
@@ -324,18 +346,18 @@ private fun GreetingCard(enabledRuleCount: Int, lastRunSummary: LastRunSummary?)
           lastRunSummary == null -> stringResource(R.string.home_last_run_none)
           lastRunSummary.cancelled ->
             stringResource(
-              R.string.home_last_run_cancelled,
+              R.string.home_last_run_cancelled_relative,
               lastRunSummary.moved,
               lastRunSummary.total,
-              formatDurationSeconds(lastRunSummary.durationMs),
+              formatRelativeAge(lastRunSummary.finishedAtEpochMillis),
             )
           else ->
             stringResource(
-              R.string.home_last_run_done,
+              R.string.home_last_run_done_relative,
               lastRunSummary.moved,
               lastRunSummary.skipped,
               lastRunSummary.failed,
-              formatDurationSeconds(lastRunSummary.durationMs),
+              formatRelativeAge(lastRunSummary.finishedAtEpochMillis),
             )
         }
 
@@ -411,6 +433,7 @@ private fun BatteryOptimizationBanner(onAllowClick: () -> Unit, onDismissClick: 
 private fun CircularHeroAction(
   label: String,
   helperText: String?,
+  accessibilityLabel: String,
   icon: ImageVector,
   enabled: Boolean,
   isWarningStyle: Boolean,
@@ -464,6 +487,7 @@ private fun CircularHeroAction(
           Modifier.size(180.dp)
             .clip(CircleShape)
             .background(containerBrush)
+            .semantics { contentDescription = accessibilityLabel }
             .clickable(
               enabled = enabled,
               role = Role.Button,
@@ -593,9 +617,14 @@ private fun ProgressCard(state: ExecutionState.Running, onCancel: () -> Unit) {
         )
       }
 
+      val cancelDescription = stringResource(R.string.cd_cancel_run_button)
       OutlinedButton(
         onClick = onCancel,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("home_cancel_button"),
+        modifier =
+          Modifier.fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .semantics { contentDescription = cancelDescription }
+            .testTag("home_cancel_button"),
         shape = RoundedCornerShape(12.dp),
       ) {
         Icon(
@@ -696,6 +725,81 @@ private fun ResultCard(
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         textAlign = TextAlign.Center,
       )
+
+      var showFailedFiles by remember(state.finishedAtEpochMillis) { mutableStateOf(false) }
+
+      if (state.failed > 0) {
+        Surface(
+          modifier = Modifier.fillMaxWidth(),
+          shape = RoundedCornerShape(14.dp),
+          color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+        ) {
+          Column(modifier = Modifier.fillMaxWidth()) {
+            TextButton(
+              onClick = { showFailedFiles = !showFailedFiles },
+              modifier =
+                Modifier.fillMaxWidth()
+                  .heightIn(min = 48.dp)
+                  .testTag("home_failed_files_toggle"),
+            ) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+              ) {
+                Text(
+                  text = stringResource(R.string.home_failed_files_header, state.failed),
+                  style = MaterialTheme.typography.titleSmall,
+                  color = MaterialTheme.colorScheme.onErrorContainer,
+                )
+                Icon(
+                  imageVector =
+                    if (showFailedFiles) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.onErrorContainer,
+                )
+              }
+            }
+
+            AnimatedVisibility(visible = showFailedFiles) {
+              Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                if (state.failedFiles.isEmpty()) {
+                  Text(
+                    text = stringResource(R.string.home_failed_files_empty_detail),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                  )
+                } else {
+                  state.failedFiles.forEachIndexed { idx, detail ->
+                    if (idx > 0) {
+                      HorizontalDivider(
+                        color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.15f)
+                      )
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                      Text(
+                        text = detail.path,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                      Text(
+                        text = detail.reason,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f),
+                      )
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
 
       Button(
         onClick = onRunAgain,

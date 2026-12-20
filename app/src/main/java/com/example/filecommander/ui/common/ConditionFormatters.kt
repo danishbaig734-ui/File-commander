@@ -57,3 +57,36 @@ fun formatShortFolderPath(path: String): String {
   val lastSegment = trimmed.substringAfterLast('/').substringAfterLast('\\')
   return lastSegment.ifEmpty { trimmed }
 }
+
+/** Formats elapsed time since [epochMillis] as a compact relative string (e.g., `"2h ago"`). */
+fun formatRelativeAge(
+  epochMillis: Long,
+  nowEpochMillis: Long = System.currentTimeMillis(),
+): String {
+  if (epochMillis <= 0L) return "just now"
+  val elapsedSeconds = ((nowEpochMillis - epochMillis) / 1000L).coerceAtLeast(0L)
+  return when {
+    elapsedSeconds < 60L -> "just now"
+    elapsedSeconds < 3_600L -> "${elapsedSeconds / 60L}m ago"
+    elapsedSeconds < 86_400L -> "${elapsedSeconds / 3_600L}h ago"
+    else -> "${elapsedSeconds / 86_400L}d ago"
+  }
+}
+
+/**
+ * Returns true if [destinationFolder] equals or is nested inside any folder in [sourceFolders],
+ * comparing normalized paths on directory separator boundaries.
+ */
+fun isDestinationInsideSource(destinationFolder: String, sourceFolders: List<String>): Boolean {
+  val normalizedDest = normalizeComparablePath(destinationFolder)
+  if (normalizedDest.isEmpty()) return false
+  return sourceFolders.any { rawSource ->
+    val normalizedSource = normalizeComparablePath(rawSource)
+    normalizedSource.isNotEmpty() &&
+      (normalizedDest == normalizedSource || normalizedDest.startsWith("$normalizedSource/"))
+  }
+}
+
+private fun normalizeComparablePath(raw: String): String =
+  raw.trim().replace('\\', '/').trimEnd('/').ifEmpty { if (raw.contains('/')) "/" else "" }
+
