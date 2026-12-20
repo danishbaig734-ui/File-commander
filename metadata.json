@@ -1,0 +1,6 @@
+{
+  "name": "File Commander",
+  "description": "Automated Android file manager with smart rules, storage access onboarding, and background file management.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

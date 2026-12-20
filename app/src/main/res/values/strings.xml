@@ -1,0 +1,61 @@
+<resources>
+    <string name="app_name">File Commander</string>
+
+    <!-- Onboarding -->
+    <string name="onboarding_badge">Setup Required</string>
+    <string name="onboarding_title">Take command of your files</string>
+    <string name="onboarding_subtitle">File Commander needs All Files Access to scan folders, apply automation rules, and organize files across device storage in the background.</string>
+    <string name="onboarding_all_files_title">All Files Access</string>
+    <string name="onboarding_all_files_desc">Required to read, move, rename, and organize files across shared storage folders.</string>
+    <string name="onboarding_notifications_title">Notifications</string>
+    <string name="onboarding_notifications_desc">Shows live progress and alerts when automated file rules run in the background.</string>
+    <string name="onboarding_notifications_legacy_desc">Notifications are enabled automatically on this Android version.</string>
+    <string name="onboarding_status_granted">Granted</string>
+    <string name="onboarding_status_required">Required</string>
+    <string name="onboarding_status_optional">Recommended</string>
+    <string name="onboarding_grant_access">Grant Access</string>
+    <string name="onboarding_grant_notifications">Grant Notifications</string>
+    <string name="onboarding_continue">Continue</string>
+    <string name="onboarding_continue_hint">Grant All Files Access above to continue into File Commander.</string>
+    <string name="onboarding_privacy_note">Files stay on your device. No cloud uploads required.</string>
+
+    <!-- Navigation -->
+    <string name="nav_home">Home</string>
+    <string name="nav_rules">Rules</string>
+    <string name="nav_editor">Rule Editor</string>
+    <string name="cd_navigate_back">Navigate back</string>
+    <string name="cd_onboarding_hero">Illustration showing automated folders flowing into organized archives</string>
+    <string name="cd_app_logo">File Commander emblem</string>
+    <string name="cd_new_rule">Create new rule</string>
+
+    <!-- Home Screen -->
+    <string name="home_title">File Commander</string>
+    <string name="home_subtitle">Command Center</string>
+    <string name="home_placeholder_title">Dashboard Ready</string>
+    <string name="home_placeholder_body">Storage access is configured and ready. Live folder watchers, storage summaries, and recent automation activity will appear here.</string>
+    <string name="home_permission_section">System Access</string>
+    <string name="home_all_files_status">All Files Access</string>
+    <string name="home_notifications_status">Notifications</string>
+    <string name="home_manage_permissions">Manage Access</string>
+    <string name="home_quick_actions">Quick Actions</string>
+    <string name="home_open_rules">Browse Rules</string>
+    <string name="home_new_rule">New Rule</string>
+
+    <!-- Rules Screen -->
+    <string name="rules_title">Rules</string>
+    <string name="rules_subtitle">Automation workflows</string>
+    <string name="rules_placeholder_title">Automation Rules</string>
+    <string name="rules_placeholder_body">Your file organization rules will be listed here. Create a rule to preview the rule editor route.</string>
+    <string name="rules_create_button">Create Rule</string>
+    <string name="rules_open_sample_editor">Edit Rule #1 (Preview)</string>
+
+    <!-- Rule Editor Screen -->
+    <string name="editor_title_new">New Rule</string>
+    <string name="editor_title_edit">Edit Rule</string>
+    <string name="editor_placeholder_new">Rule Editor placeholder — ready to create a new automation rule.</string>
+    <string name="editor_placeholder_edit">Rule Editor placeholder — editing rule ID: %1$s</string>
+    <string name="editor_route_label">Active Route</string>
+    <string name="editor_rule_id_label">Rule ID</string>
+    <string name="editor_rule_id_none">None (new rule)</string>
+    <string name="editor_back_to_rules">Back to Rules</string>
+</resources>

@@ -1,0 +1,71 @@
+package com.example.filecommander.ui.theme
+
+import androidx.compose.ui.graphics.Color
+
+// Light scheme tokens — cool slate canvas with deep teal command accents
+val LightPrimary = Color(0xFF0A6C74)
+val LightOnPrimary = Color(0xFFFFFFFF)
+val LightPrimaryContainer = Color(0xFFC9EFF2)
+val LightOnPrimaryContainer = Color(0xFF002023)
+
+val LightSecondary = Color(0xFF395980)
+val LightOnSecondary = Color(0xFFFFFFFF)
+val LightSecondaryContainer = Color(0xFFD6E4F7)
+val LightOnSecondaryContainer = Color(0xFF0D2542)
+
+val LightTertiary = Color(0xFF0E7A5F)
+val LightOnTertiary = Color(0xFFFFFFFF)
+val LightTertiaryContainer = Color(0xFFC6F1E2)
+val LightOnTertiaryContainer = Color(0xFF00281E)
+
+val LightBackground = Color(0xFFF3F6FA)
+val LightOnBackground = Color(0xFF0F172A)
+val LightSurface = Color(0xFFFFFFFF)
+val LightOnSurface = Color(0xFF0F172A)
+val LightSurfaceVariant = Color(0xFFE3EAF2)
+val LightOnSurfaceVariant = Color(0xFF475569)
+val LightSurfaceContainerLowest = Color(0xFFFFFFFF)
+val LightSurfaceContainerLow = Color(0xFFF8FAFC)
+val LightSurfaceContainer = Color(0xFFEEF3F8)
+val LightSurfaceContainerHigh = Color(0xFFE5ECF4)
+val LightSurfaceContainerHighest = Color(0xFFDBE4EE)
+val LightOutline = Color(0xFF94A3B8)
+val LightOutlineVariant = Color(0xFFCBD5E1)
+val LightError = Color(0xFFB3261E)
+val LightOnError = Color(0xFFFFFFFF)
+val LightErrorContainer = Color(0xFFF9DEDC)
+val LightOnErrorContainer = Color(0xFF410E0B)
+
+// Dark scheme tokens — deep slate navy matching launcher icon #141D2E
+val DarkPrimary = Color(0xFF22D3EE)
+val DarkOnPrimary = Color(0xFF04262C)
+val DarkPrimaryContainer = Color(0xFF0E4552)
+val DarkOnPrimaryContainer = Color(0xFFBDF5FD)
+
+val DarkSecondary = Color(0xFF93B8E8)
+val DarkOnSecondary = Color(0xFF0C2A4A)
+val DarkSecondaryContainer = Color(0xFF224268)
+val DarkOnSecondaryContainer = Color(0xFFD5E4F8)
+
+val DarkTertiary = Color(0xFF2DD4BF)
+val DarkOnTertiary = Color(0xFF022B25)
+val DarkTertiaryContainer = Color(0xFF0B4F46)
+val DarkOnTertiaryContainer = Color(0xFFACF5EA)
+
+val DarkBackground = Color(0xFF0B1220)
+val DarkOnBackground = Color(0xFFE6ECF5)
+val DarkSurface = Color(0xFF111B2E)
+val DarkOnSurface = Color(0xFFE6ECF5)
+val DarkSurfaceVariant = Color(0xFF1E2D45)
+val DarkOnSurfaceVariant = Color(0xFF9FB0C7)
+val DarkSurfaceContainerLowest = Color(0xFF070C17)
+val DarkSurfaceContainerLow = Color(0xFF10192A)
+val DarkSurfaceContainer = Color(0xFF141D2E)
+val DarkSurfaceContainerHigh = Color(0xFF1B273D)
+val DarkSurfaceContainerHighest = Color(0xFF24334E)
+val DarkOutline = Color(0xFF536580)
+val DarkOutlineVariant = Color(0xFF2B3B54)
+val DarkError = Color(0xFFF2B8B5)
+val DarkOnError = Color(0xFF601410)
+val DarkErrorContainer = Color(0xFF8C1D18)
+val DarkOnErrorContainer = Color(0xFFF9DEDC)
