@@ -111,7 +111,7 @@ class MainActivity : ComponentActivity() {
           } else {
             FileCommanderApp(
               permissionState = permissionState,
-              onManagePermissions = { onboardingDismissed = false },
+              onGrantAllFilesAccess = requestAllFilesAccess,
             )
           }
         }

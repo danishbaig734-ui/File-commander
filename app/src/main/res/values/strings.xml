@@ -27,19 +27,41 @@
     <string name="cd_onboarding_hero">Illustration showing automated folders flowing into organized archives</string>
     <string name="cd_app_logo">File Commander emblem</string>
     <string name="cd_new_rule">Create new rule</string>
+    <string name="cd_dismiss_banner">Dismiss battery optimization banner</string>
 
     <!-- Home Screen -->
     <string name="home_title">File Commander</string>
     <string name="home_subtitle">Command Center</string>
-    <string name="home_placeholder_title">Dashboard Ready</string>
-    <string name="home_placeholder_body">Storage access is configured and ready. Live folder watchers, storage summaries, and recent automation activity will appear here.</string>
-    <string name="home_permission_section">System Access</string>
-    <string name="home_all_files_status">All Files Access</string>
-    <string name="home_notifications_status">Notifications</string>
-    <string name="home_manage_permissions">Manage Access</string>
+    <string name="home_rules_active_count">%1$d active</string>
+    <string name="home_rules_none_active">No active rules</string>
+    <string name="home_last_run_none">No runs yet — enable a rule to begin automating.</string>
+    <string name="home_last_run_done">Last run: moved %1$d, skipped %2$d, failed %3$d (%4$s)</string>
+    <string name="home_last_run_cancelled">Last run cancelled: moved %1$d of %2$d (%3$s)</string>
+    <string name="home_run_now">Run Now</string>
+    <string name="home_run_disabled_hint">Add or enable at least one rule to run automation.</string>
+    <string name="home_grant_access_cta">Grant Access</string>
+    <string name="home_grant_access_hint">All Files Access is required before File Commander can organize files.</string>
+    <string name="home_moving_title">Moving files</string>
+    <string name="home_moving_file">Moving %1$s</string>
+    <string name="home_stat_moved">Moved: %1$d</string>
+    <string name="home_stat_skipped">Skipped: %1$d</string>
+    <string name="home_stat_failed">Failed: %1$d</string>
+    <string name="home_stat_remaining">Remaining: %1$d</string>
+    <string name="home_cancel">Cancel</string>
+    <string name="home_result_title_done">Run Complete</string>
+    <string name="home_result_title_cancelled">Run Cancelled</string>
+    <string name="home_result_summary_done">Done — moved %1$d, skipped %2$d, failed %3$d in %4$s</string>
+    <string name="home_result_summary_cancelled">Cancelled — moved %1$d of %2$d, skipped %3$d, failed %4$d in %5$s</string>
+    <string name="home_run_again">Run Again</string>
+    <string name="home_error_title">Execution Failed</string>
+    <string name="home_retry">Retry</string>
+    <string name="home_battery_title">Allow unrestricted background runs</string>
+    <string name="home_battery_body">Disable battery optimization so large file moves are not interrupted.</string>
+    <string name="home_battery_allow">Allow</string>
     <string name="home_quick_actions">Quick Actions</string>
     <string name="home_open_rules">Browse Rules</string>
     <string name="home_new_rule">New Rule</string>
+    <string name="home_manage_permissions">Manage Access</string>
 
     <!-- Rules Screen -->
     <string name="rules_title">Rules</string>
@@ -58,4 +80,100 @@
     <string name="editor_rule_id_label">Rule ID</string>
     <string name="editor_rule_id_none">None (new rule)</string>
     <string name="editor_back_to_rules">Back to Rules</string>
+
+    <!-- Foreground Service Notifications -->
+    <string name="notification_channel_progress_name">File Move Progress</string>
+    <string name="notification_channel_progress_desc">Live progress while File Commander executes rules.</string>
+    <string name="notification_channel_results_name">File Move Results</string>
+    <string name="notification_channel_results_desc">Summary notifications when file rule runs finish.</string>
+    <string name="notification_moving_title">Moving files</string>
+    <string name="notification_scanning">Scanning folders…</string>
+    <string name="notification_action_cancel">Cancel</string>
+    <string name="notification_finished_title">File move complete</string>
+    <string name="notification_cancelled_title">File move cancelled</string>
+    <string name="notification_no_matches">No matching files found.</string>
+    <string name="notification_finished_summary">Moved %1$d • Skipped %2$d • Failed %3$d</string>
+    <string name="notification_error_title">File move failed</string>
+    <string name="engine_error_default">An error occurred while executing rules.</string>
+
+    <!-- Common -->
+    <string name="common_cancel">Cancel</string>
+    <string name="common_ok">OK</string>
+
+    <!-- Rules List Screen -->
+    <string name="cd_rules_empty_art">Illustration showing an empty inbox tray ready for automation rules</string>
+    <string name="cd_rule_options">Rule options</string>
+    <string name="rules_empty_title">No rules yet</string>
+    <string name="rules_empty_body">Create your first rule to automatically sort downloads, screenshots, or archives.</string>
+    <string name="rules_empty_cta">No rules yet — create one</string>
+    <string name="rules_flow_summary_singular">1 source folder → %1$s</string>
+    <string name="rules_flow_summary_plural">%1$d source folders → %2$s</string>
+    <string name="rules_dry_run">Dry run</string>
+    <string name="rules_action_edit">Edit</string>
+    <string name="rules_action_duplicate">Duplicate</string>
+    <string name="rules_action_delete">Delete</string>
+    <string name="rules_delete_title">Delete rule?</string>
+    <string name="rules_delete_body">Remove “%1$s”? This cannot be undone.</string>
+
+    <!-- Rule Editor Screen -->
+    <string name="editor_save">Save rule</string>
+    <string name="editor_name_label">Rule name</string>
+    <string name="editor_name_hint">e.g. Archive PDFs</string>
+    <string name="editor_destination_label">Destination folder</string>
+    <string name="editor_destination_empty">No destination selected yet.</string>
+    <string name="editor_choose_destination">Select destination folder</string>
+    <string name="editor_change_destination">Change destination folder</string>
+    <string name="editor_sources_label">Source folders</string>
+    <string name="editor_sources_empty">Add at least one folder to scan.</string>
+    <string name="editor_add_folder">Add folder</string>
+    <string name="cd_remove_folder">Remove source folder</string>
+    <string name="editor_options_label">Behavior</string>
+    <string name="editor_recursive_title">Include subfolders</string>
+    <string name="editor_recursive_desc">Scan nested directories recursively.</string>
+    <string name="editor_conflict_policy_label">If target file already exists</string>
+    <string name="policy_skip">Skip</string>
+    <string name="policy_overwrite">Overwrite</string>
+    <string name="policy_rename">Rename</string>
+    <string name="editor_conditions_label">Conditions</string>
+    <string name="editor_conditions_empty">Add at least one condition to match files.</string>
+    <string name="editor_add_condition">Add condition</string>
+    <string name="cd_remove_condition">Remove condition</string>
+    <string name="editor_missing_name">name</string>
+    <string name="editor_missing_source">source folder</string>
+    <string name="editor_missing_dest">destination</string>
+    <string name="editor_missing_condition">condition</string>
+    <string name="editor_validation_hint">Required to save: %1$s.</string>
+    <string name="editor_discard_title">Discard changes?</string>
+    <string name="editor_discard_body">You have unsaved edits. Leave without saving?</string>
+    <string name="editor_discard_confirm">Discard</string>
+    <string name="editor_keep_editing">Keep editing</string>
+
+    <!-- Condition Bottom Sheet -->
+    <string name="condition_sheet_title">Add condition</string>
+    <string name="condition_type_extension">Extension</string>
+    <string name="condition_type_size_gt">Size &gt;</string>
+    <string name="condition_type_size_lt">Size &lt;</string>
+    <string name="condition_type_name_contains">Name contains</string>
+    <string name="condition_type_modified_after">Modified after</string>
+    <string name="condition_type_modified_before">Modified before</string>
+    <string name="condition_ext_label">File extensions</string>
+    <string name="condition_ext_hint">jpg, png, pdf</string>
+    <string name="condition_size_label">File size</string>
+    <string name="condition_name_label">Filename contains</string>
+    <string name="condition_name_hint">invoice</string>
+    <string name="condition_pick_date">Select date</string>
+    <string name="condition_add_button">Add Condition</string>
+
+    <!-- Folder Picker -->
+    <string name="folder_picker_source_title">Add source folder</string>
+    <string name="folder_picker_dest_title">Select destination</string>
+    <string name="folder_picker_storage_root">Storage</string>
+    <string name="folder_picker_parent">Go to parent folder</string>
+    <string name="folder_picker_select">Select this folder</string>
+    <string name="folder_picker_permission_title">Storage access required</string>
+    <string name="folder_picker_permission_body">All Files Access is needed to browse folders on your device. Grant access in system settings and try again.</string>
+    <string name="folder_picker_error_title">Cannot read folder</string>
+    <string name="folder_picker_error_body">Android restricted access to this directory. Choose another folder.</string>
+    <string name="folder_picker_empty_title">No subfolders here</string>
+    <string name="folder_picker_empty_body">You can still select this folder using the button below.</string>
 </resources>

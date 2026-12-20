@@ -1,6 +1,17 @@
 package com.example.filecommander.ui.home
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,6 +20,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -20,36 +32,59 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Dashboard
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.PauseCircle
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RuleFolder
 import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.filecommander.permissions.PermissionState
+import com.example.filecommander.data.LastRunSummary
+import com.example.filecommander.engine.ExecutionState
+import java.util.Locale
 
 @Composable
 fun HomeScreen(
-  permissionState: PermissionState,
+  uiState: HomeUiState,
+  allFilesGranted: Boolean,
+  onRunNow: () -> Unit,
+  onCancelRun: () -> Unit,
+  onGrantAllFilesAccess: () -> Unit,
+  onAllowBatteryOptimization: () -> Unit,
+  onDismissBatteryBanner: () -> Unit,
   onOpenRules: () -> Unit,
   onCreateRule: () -> Unit,
-  onManagePermissions: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -61,113 +96,104 @@ fun HomeScreen(
           .padding(horizontal = 20.dp, vertical = 20.dp),
       verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
-      // Header
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+      // Top Greeting Card with persisted last-run summary
+      GreetingCard(
+        enabledRuleCount = uiState.enabledRuleCount,
+        lastRunSummary = uiState.lastRunSummary,
+      )
+
+      // One-time Battery Optimization Banner
+      AnimatedVisibility(
+        visible = uiState.showBatteryBanner,
+        enter = expandVertically() + fadeIn(),
+        exit = shrinkVertically() + fadeOut(),
       ) {
-        Surface(
-          shape = RoundedCornerShape(14.dp),
-          color = MaterialTheme.colorScheme.primaryContainer,
-          modifier = Modifier.size(48.dp),
-        ) {
-          Box(contentAlignment = Alignment.Center) {
-            Icon(
-              imageVector = Icons.Rounded.Shield,
-              contentDescription = stringResource(R.string.cd_app_logo),
-              tint = MaterialTheme.colorScheme.onPrimaryContainer,
-              modifier = Modifier.size(24.dp),
-            )
-          }
-        }
-        Column {
-          Text(
-            text = stringResource(R.string.home_subtitle),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.primary,
-          )
-          Text(
-            text = stringResource(R.string.home_title),
-            style = MaterialTheme.typography.headlineMedium,
-            color = MaterialTheme.colorScheme.onBackground,
-          )
-        }
+        BatteryOptimizationBanner(
+          onAllowClick = onAllowBatteryOptimization,
+          onDismissClick = onDismissBatteryBanner,
+        )
       }
 
-      // Placeholder dashboard card
-      Surface(
-        modifier = Modifier.fillMaxWidth().testTag("home_placeholder_card"),
-        shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 2.dp,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+      // Center Hero Action / Live Progress / Result / Error
+      val heroKey =
+        when {
+          !allFilesGranted -> "grant"
+          uiState.executionState is ExecutionState.Idle -> "idle"
+          uiState.executionState is ExecutionState.Running -> "running"
+          uiState.executionState is ExecutionState.Finished -> "finished"
+          uiState.executionState is ExecutionState.Error -> "error"
+          else -> "idle"
+        }
+
+      Box(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+        contentAlignment = Alignment.Center,
       ) {
-        Column(
-          modifier = Modifier.padding(20.dp),
-          verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-          Surface(
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.secondaryContainer,
-            modifier = Modifier.size(48.dp),
-          ) {
-            Box(contentAlignment = Alignment.Center) {
-              Icon(
-                imageVector = Icons.Rounded.Dashboard,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                modifier = Modifier.size(24.dp),
+        AnimatedContent(
+          targetState = heroKey,
+          transitionSpec = {
+            fadeIn(animationSpec = tween(220)) togetherWith fadeOut(animationSpec = tween(160))
+          },
+          label = "home_hero_state_transition",
+        ) { stateKey ->
+          when (stateKey) {
+            "grant" -> {
+              CircularHeroAction(
+                label = stringResource(R.string.home_grant_access_cta),
+                helperText = stringResource(R.string.home_grant_access_hint),
+                icon = Icons.Rounded.FolderOpen,
+                enabled = true,
+                isWarningStyle = true,
+                onClick = onGrantAllFilesAccess,
+                testTag = "home_grant_access_button",
               )
             }
-          }
-          Text(
-            text = stringResource(R.string.home_placeholder_title),
-            style = MaterialTheme.typography.titleLarge,
-            color = MaterialTheme.colorScheme.onSurface,
-          )
-          Text(
-            text = stringResource(R.string.home_placeholder_body),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        }
-      }
 
-      // Live System Access card backed by PermissionManager StateFlow
-      Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-      ) {
-        Column(
-          modifier = Modifier.padding(18.dp),
-          verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-          Text(
-            text = stringResource(R.string.home_permission_section),
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurface,
-          )
+            "running" -> {
+              val running = uiState.executionState as? ExecutionState.Running
+              if (running != null) {
+                ProgressCard(state = running, onCancel = onCancelRun)
+              }
+            }
 
-          PermissionStatusRow(
-            icon = Icons.Rounded.FolderOpen,
-            label = stringResource(R.string.home_all_files_status),
-            granted = permissionState.allFilesGranted,
-          )
+            "finished" -> {
+              val finished = uiState.executionState as? ExecutionState.Finished
+              if (finished != null) {
+                ResultCard(
+                  state = finished,
+                  canRunAgain = uiState.enabledRuleCount > 0,
+                  onRunAgain = onRunNow,
+                )
+              }
+            }
 
-          PermissionStatusRow(
-            icon = Icons.Rounded.Notifications,
-            label = stringResource(R.string.home_notifications_status),
-            granted = permissionState.notificationsGranted,
-          )
+            "error" -> {
+              val error = uiState.executionState as? ExecutionState.Error
+              if (error != null) {
+                ErrorCard(
+                  message = error.message,
+                  onRetry = onRunNow,
+                )
+              }
+            }
 
-          OutlinedButton(
-            onClick = onManagePermissions,
-            modifier = Modifier.heightIn(min = 48.dp).testTag("home_manage_permissions_button"),
-            shape = RoundedCornerShape(12.dp),
-          ) {
-            Text(text = stringResource(R.string.home_manage_permissions))
+            else -> {
+              val canRun = uiState.enabledRuleCount > 0
+              CircularHeroAction(
+                label = stringResource(R.string.home_run_now),
+                helperText =
+                  if (canRun) {
+                    null
+                  } else {
+                    stringResource(R.string.home_run_disabled_hint)
+                  },
+                icon = Icons.Rounded.PlayArrow,
+                enabled = canRun,
+                isWarningStyle = false,
+                onClick = onRunNow,
+                testTag = "home_run_now_button",
+              )
+            }
           }
         }
       }
@@ -220,65 +246,568 @@ fun HomeScreen(
 }
 
 @Composable
-private fun PermissionStatusRow(icon: ImageVector, label: String, granted: Boolean) {
-  Row(
-    modifier = Modifier.fillMaxWidth(),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(12.dp),
+private fun GreetingCard(enabledRuleCount: Int, lastRunSummary: LastRunSummary?) {
+  Surface(
+    modifier = Modifier.fillMaxWidth().testTag("home_greeting_card"),
+    shape = RoundedCornerShape(22.dp),
+    color = MaterialTheme.colorScheme.surface,
+    tonalElevation = 2.dp,
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
   ) {
-    Icon(
-      imageVector = icon,
-      contentDescription = null,
-      tint = MaterialTheme.colorScheme.onSurfaceVariant,
-      modifier = Modifier.size(20.dp),
-    )
-    Text(
-      text = label,
-      style = MaterialTheme.typography.bodyMedium,
-      color = MaterialTheme.colorScheme.onSurface,
-      modifier = Modifier.weight(1f),
-    )
-    Surface(
-      shape = RoundedCornerShape(999.dp),
-      color =
-        if (granted) {
-          MaterialTheme.colorScheme.tertiaryContainer
-        } else {
-          MaterialTheme.colorScheme.errorContainer
-        },
+    Column(
+      modifier = Modifier.padding(18.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
       Row(
-        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
       ) {
-        Icon(
-          imageVector = if (granted) Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber,
-          contentDescription = null,
-          tint =
-            if (granted) {
-              MaterialTheme.colorScheme.onTertiaryContainer
+        Surface(
+          shape = RoundedCornerShape(14.dp),
+          color = MaterialTheme.colorScheme.primaryContainer,
+          modifier = Modifier.size(46.dp),
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            Icon(
+              imageVector = Icons.Rounded.Shield,
+              contentDescription = stringResource(R.string.cd_app_logo),
+              tint = MaterialTheme.colorScheme.onPrimaryContainer,
+              modifier = Modifier.size(24.dp),
+            )
+          }
+        }
+
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = stringResource(R.string.home_subtitle),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
+          )
+          Text(
+            text = stringResource(R.string.home_title),
+            style = MaterialTheme.typography.headlineSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+        }
+
+        Surface(
+          shape = RoundedCornerShape(999.dp),
+          color =
+            if (enabledRuleCount > 0) {
+              MaterialTheme.colorScheme.tertiaryContainer
             } else {
-              MaterialTheme.colorScheme.onErrorContainer
+              MaterialTheme.colorScheme.surfaceContainerHighest
             },
-          modifier = Modifier.size(14.dp),
+        ) {
+          Text(
+            text =
+              if (enabledRuleCount > 0) {
+                stringResource(R.string.home_rules_active_count, enabledRuleCount)
+              } else {
+                stringResource(R.string.home_rules_none_active)
+              },
+            style = MaterialTheme.typography.labelSmall,
+            color =
+              if (enabledRuleCount > 0) {
+                MaterialTheme.colorScheme.onTertiaryContainer
+              } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+              },
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+          )
+        }
+      }
+
+      val summaryText =
+        when {
+          lastRunSummary == null -> stringResource(R.string.home_last_run_none)
+          lastRunSummary.cancelled ->
+            stringResource(
+              R.string.home_last_run_cancelled,
+              lastRunSummary.moved,
+              lastRunSummary.total,
+              formatDurationSeconds(lastRunSummary.durationMs),
+            )
+          else ->
+            stringResource(
+              R.string.home_last_run_done,
+              lastRunSummary.moved,
+              lastRunSummary.skipped,
+              lastRunSummary.failed,
+              formatDurationSeconds(lastRunSummary.durationMs),
+            )
+        }
+
+      Text(
+        text = summaryText,
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
+  }
+}
+
+@Composable
+private fun BatteryOptimizationBanner(onAllowClick: () -> Unit, onDismissClick: () -> Unit) {
+  Surface(
+    modifier = Modifier.fillMaxWidth().testTag("home_battery_banner"),
+    shape = RoundedCornerShape(18.dp),
+    color = MaterialTheme.colorScheme.secondaryContainer,
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.25f)),
+  ) {
+    Row(
+      modifier = Modifier.padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 6.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Icon(
+        imageVector = Icons.Rounded.BatteryChargingFull,
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+        modifier = Modifier.size(22.dp),
+      )
+
+      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+          text = stringResource(R.string.home_battery_title),
+          style = MaterialTheme.typography.titleSmall,
+          color = MaterialTheme.colorScheme.onSecondaryContainer,
         )
         Text(
-          text =
-            if (granted) {
-              stringResource(R.string.onboarding_status_granted)
-            } else {
-              stringResource(R.string.onboarding_status_required)
-            },
-          style = MaterialTheme.typography.labelSmall,
-          color =
-            if (granted) {
-              MaterialTheme.colorScheme.onTertiaryContainer
-            } else {
-              MaterialTheme.colorScheme.onErrorContainer
-            },
+          text = stringResource(R.string.home_battery_body),
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
+        )
+      }
+
+      FilledTonalButton(
+        onClick = onAllowClick,
+        modifier = Modifier.heightIn(min = 48.dp).testTag("home_battery_allow_button"),
+        shape = RoundedCornerShape(10.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+      ) {
+        Text(text = stringResource(R.string.home_battery_allow))
+      }
+
+      IconButton(
+        onClick = onDismissClick,
+        modifier = Modifier.testTag("home_battery_dismiss_button"),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.Close,
+          contentDescription = stringResource(R.string.cd_dismiss_banner),
+          tint = MaterialTheme.colorScheme.onSecondaryContainer,
+          modifier = Modifier.size(20.dp),
         )
       }
     }
+  }
+}
+
+@Composable
+private fun CircularHeroAction(
+  label: String,
+  helperText: String?,
+  icon: ImageVector,
+  enabled: Boolean,
+  isWarningStyle: Boolean,
+  onClick: () -> Unit,
+  testTag: String,
+) {
+  val ringColor =
+    when {
+      isWarningStyle -> MaterialTheme.colorScheme.error.copy(alpha = 0.16f)
+      enabled -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+      else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+    }
+
+  val containerBrush =
+    when {
+      isWarningStyle ->
+        Brush.linearGradient(
+          listOf(MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.error.copy(alpha = 0.85f))
+        )
+      enabled ->
+        Brush.linearGradient(
+          listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.tertiary)
+        )
+      else ->
+        Brush.linearGradient(
+          listOf(
+            MaterialTheme.colorScheme.surfaceContainerHighest,
+            MaterialTheme.colorScheme.surfaceContainerHigh,
+          )
+        )
+    }
+
+  val contentColor =
+    when {
+      isWarningStyle -> MaterialTheme.colorScheme.onError
+      enabled -> MaterialTheme.colorScheme.onPrimary
+      else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+  Column(
+    horizontalAlignment = Alignment.CenterHorizontally,
+    verticalArrangement = Arrangement.spacedBy(14.dp),
+  ) {
+    // Soft outer halo ring around the 180dp circular button
+    Box(
+      modifier = Modifier.size(212.dp).clip(CircleShape).background(ringColor),
+      contentAlignment = Alignment.Center,
+    ) {
+      Box(
+        modifier =
+          Modifier.size(180.dp)
+            .clip(CircleShape)
+            .background(containerBrush)
+            .clickable(
+              enabled = enabled,
+              role = Role.Button,
+              interactionSource = remember { MutableInteractionSource() },
+              indication = ripple(bounded = true, color = Color.White),
+              onClick = onClick,
+            )
+            .testTag(testTag),
+        contentAlignment = Alignment.Center,
+      ) {
+        Column(
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = contentColor,
+            modifier = Modifier.size(56.dp),
+          )
+          Text(
+            text = label,
+            style = MaterialTheme.typography.titleLarge,
+            color = contentColor,
+            textAlign = TextAlign.Center,
+          )
+        }
+      }
+    }
+
+    if (helperText != null) {
+      Text(
+        text = helperText,
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.widthIn(max = 320.dp),
+      )
+    }
+  }
+}
+
+@Composable
+private fun ProgressCard(state: ExecutionState.Running, onCancel: () -> Unit) {
+  val remaining = (state.total - state.completed).coerceAtLeast(0)
+
+  Surface(
+    modifier = Modifier.fillMaxWidth().testTag("home_progress_card"),
+    shape = RoundedCornerShape(24.dp),
+    color = MaterialTheme.colorScheme.surface,
+    tonalElevation = 3.dp,
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+  ) {
+    Column(
+      modifier = Modifier.padding(22.dp),
+      verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        CircularProgressIndicator(
+          modifier = Modifier.size(22.dp),
+          strokeWidth = 2.5.dp,
+          color = MaterialTheme.colorScheme.primary,
+        )
+        Text(
+          text = stringResource(R.string.home_moving_title),
+          style = MaterialTheme.typography.titleLarge,
+          color = MaterialTheme.colorScheme.onSurface,
+          modifier = Modifier.weight(1f),
+        )
+        if (state.total > 0) {
+          Text(
+            text = "${state.completed}/${state.total}",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
+          )
+        }
+      }
+
+      if (state.total > 0) {
+        LinearProgressIndicator(
+          progress = { (state.completed.toFloat() / state.total.toFloat()).coerceIn(0f, 1f) },
+          modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(999.dp)),
+        )
+      } else {
+        LinearProgressIndicator(
+          modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(999.dp))
+        )
+      }
+
+      Text(
+        text = stringResource(R.string.home_moving_file, ellipsizeMiddle(state.currentFile)),
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        StatChip(
+          text = stringResource(R.string.home_stat_moved, state.moved),
+          modifier = Modifier.weight(1f),
+        )
+        StatChip(
+          text = stringResource(R.string.home_stat_skipped, state.skipped),
+          modifier = Modifier.weight(1f),
+        )
+      }
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        StatChip(
+          text = stringResource(R.string.home_stat_failed, state.failed),
+          isError = state.failed > 0,
+          modifier = Modifier.weight(1f),
+        )
+        StatChip(
+          text = stringResource(R.string.home_stat_remaining, remaining),
+          modifier = Modifier.weight(1f),
+        )
+      }
+
+      OutlinedButton(
+        onClick = onCancel,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("home_cancel_button"),
+        shape = RoundedCornerShape(12.dp),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.Stop,
+          contentDescription = null,
+          modifier = Modifier.size(18.dp),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(text = stringResource(R.string.home_cancel))
+      }
+    }
+  }
+}
+
+@Composable
+private fun ResultCard(
+  state: ExecutionState.Finished,
+  canRunAgain: Boolean,
+  onRunAgain: () -> Unit,
+) {
+  val durationText = formatDurationSeconds(state.durationMs)
+  val isCancelled = state.cancelled
+  val accentColor =
+    when {
+      isCancelled -> MaterialTheme.colorScheme.secondary
+      state.failed > 0 -> MaterialTheme.colorScheme.error
+      else -> MaterialTheme.colorScheme.tertiary
+    }
+  val containerColor =
+    when {
+      isCancelled -> MaterialTheme.colorScheme.secondaryContainer
+      state.failed > 0 -> MaterialTheme.colorScheme.errorContainer
+      else -> MaterialTheme.colorScheme.tertiaryContainer
+    }
+  val onContainerColor =
+    when {
+      isCancelled -> MaterialTheme.colorScheme.onSecondaryContainer
+      state.failed > 0 -> MaterialTheme.colorScheme.onErrorContainer
+      else -> MaterialTheme.colorScheme.onTertiaryContainer
+    }
+
+  Surface(
+    modifier = Modifier.fillMaxWidth().testTag("home_result_card"),
+    shape = RoundedCornerShape(24.dp),
+    color = MaterialTheme.colorScheme.surface,
+    tonalElevation = 2.dp,
+    border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)),
+  ) {
+    Column(
+      modifier = Modifier.padding(22.dp),
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+      Surface(shape = CircleShape, color = containerColor, modifier = Modifier.size(56.dp)) {
+        Box(contentAlignment = Alignment.Center) {
+          Icon(
+            imageVector =
+              if (isCancelled) Icons.Rounded.PauseCircle else Icons.Rounded.CheckCircle,
+            contentDescription = null,
+            tint = onContainerColor,
+            modifier = Modifier.size(28.dp),
+          )
+        }
+      }
+
+      Text(
+        text =
+          if (isCancelled) {
+            stringResource(R.string.home_result_title_cancelled)
+          } else {
+            stringResource(R.string.home_result_title_done)
+          },
+        style = MaterialTheme.typography.titleLarge,
+        color = MaterialTheme.colorScheme.onSurface,
+      )
+
+      Text(
+        text =
+          if (isCancelled) {
+            stringResource(
+              R.string.home_result_summary_cancelled,
+              state.moved,
+              state.total,
+              state.skipped,
+              state.failed,
+              durationText,
+            )
+          } else {
+            stringResource(
+              R.string.home_result_summary_done,
+              state.moved,
+              state.skipped,
+              state.failed,
+              durationText,
+            )
+          },
+        style = MaterialTheme.typography.bodyLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = TextAlign.Center,
+      )
+
+      Button(
+        onClick = onRunAgain,
+        enabled = canRunAgain,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("home_run_again_button"),
+        shape = RoundedCornerShape(12.dp),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.PlayArrow,
+          contentDescription = null,
+          modifier = Modifier.size(18.dp),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(text = stringResource(R.string.home_run_again))
+      }
+    }
+  }
+}
+
+@Composable
+private fun ErrorCard(message: String, onRetry: () -> Unit) {
+  Surface(
+    modifier = Modifier.fillMaxWidth().testTag("home_error_card"),
+    shape = RoundedCornerShape(24.dp),
+    color = MaterialTheme.colorScheme.errorContainer,
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+  ) {
+    Column(
+      modifier = Modifier.padding(22.dp),
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Icon(
+        imageVector = Icons.Rounded.ErrorOutline,
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.onErrorContainer,
+        modifier = Modifier.size(36.dp),
+      )
+      Text(
+        text = stringResource(R.string.home_error_title),
+        style = MaterialTheme.typography.titleLarge,
+        color = MaterialTheme.colorScheme.onErrorContainer,
+      )
+      Text(
+        text = message,
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onErrorContainer,
+        textAlign = TextAlign.Center,
+      )
+      Button(
+        onClick = onRetry,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("home_retry_button"),
+        shape = RoundedCornerShape(12.dp),
+        colors =
+          ButtonDefaults.buttonColors(
+            containerColor = MaterialTheme.colorScheme.error,
+            contentColor = MaterialTheme.colorScheme.onError,
+          ),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.Refresh,
+          contentDescription = null,
+          modifier = Modifier.size(18.dp),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(text = stringResource(R.string.home_retry))
+      }
+    }
+  }
+}
+
+@Composable
+private fun StatChip(text: String, modifier: Modifier = Modifier, isError: Boolean = false) {
+  Surface(
+    modifier = modifier,
+    shape = RoundedCornerShape(10.dp),
+    color =
+      if (isError) {
+        MaterialTheme.colorScheme.errorContainer
+      } else {
+        MaterialTheme.colorScheme.surfaceContainer
+      },
+  ) {
+    Text(
+      text = text,
+      style = MaterialTheme.typography.labelSmall,
+      color =
+        if (isError) {
+          MaterialTheme.colorScheme.onErrorContainer
+        } else {
+          MaterialTheme.colorScheme.onSurface
+        },
+      textAlign = TextAlign.Center,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+      modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+    )
+  }
+}
+
+private fun ellipsizeMiddle(text: String, maxChars: Int = 38): String {
+  if (text.length <= maxChars) return text
+  val keepStart = (maxChars - 1) / 2
+  val keepEnd = maxChars - 1 - keepStart
+  return text.take(keepStart) + "…" + text.takeLast(keepEnd)
+}
+
+private fun formatDurationSeconds(durationMs: Long): String {
+  val seconds = durationMs / 1000.0
+  return if (seconds < 10.0) {
+    String.format(Locale.US, "%.1fs", seconds)
+  } else {
+    String.format(Locale.US, "%.0fs", seconds)
   }
 }

@@ -19,11 +19,18 @@ import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
@@ -35,6 +42,7 @@ import androidx.navigation.navArgument
 import com.example.filecommander.permissions.PermissionState
 import com.example.filecommander.ui.editor.RuleEditorScreen
 import com.example.filecommander.ui.home.HomeScreen
+import com.example.filecommander.ui.home.HomeViewModel
 import com.example.filecommander.ui.navigation.AppRoutes
 import com.example.filecommander.ui.navigation.TopLevelDestination
 import com.example.filecommander.ui.rules.RulesListScreen
@@ -46,9 +54,26 @@ import com.example.filecommander.ui.rules.RulesListScreen
 @Composable
 fun FileCommanderApp(
   permissionState: PermissionState,
-  onManagePermissions: () -> Unit,
+  onGrantAllFilesAccess: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val context = LocalContext.current
+  val lifecycleOwner = LocalLifecycleOwner.current
+  val homeViewModel: HomeViewModel = viewModel(factory = HomeViewModel.Factory)
+  val homeUiState by homeViewModel.uiState.collectAsStateWithLifecycle()
+
+  // Re-read ExecutionTracker.state and battery optimization status on resume.
+  DisposableEffect(lifecycleOwner, homeViewModel, context) {
+    homeViewModel.refreshSystemState(context)
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) {
+        homeViewModel.refreshSystemState(context)
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
+
   val navController = rememberNavController()
   val navBackStackEntry by navController.currentBackStackEntryAsState()
   val currentDestination = navBackStackEntry?.destination
@@ -135,10 +160,17 @@ fun FileCommanderApp(
         ) {
           composable(AppRoutes.HOME) {
             HomeScreen(
-              permissionState = permissionState,
+              uiState = homeUiState,
+              allFilesGranted = permissionState.allFilesGranted,
+              onRunNow = { homeViewModel.startRun(context) },
+              onCancelRun = { homeViewModel.cancelRun(context) },
+              onGrantAllFilesAccess = onGrantAllFilesAccess,
+              onAllowBatteryOptimization = {
+                homeViewModel.openBatteryOptimizationSettings(context)
+              },
+              onDismissBatteryBanner = { homeViewModel.dismissBatteryBanner() },
               onOpenRules = { navigateToTopLevel(TopLevelDestination.RULES) },
               onCreateRule = { navController.navigate(AppRoutes.editorRoute()) },
-              onManagePermissions = onManagePermissions,
             )
           }
 
