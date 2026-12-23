@@ -17,6 +17,7 @@ sealed class ExecutionState {
     val skipped: Int,
     val failed: Int,
     val ruleName: String,
+    val foldersDeleted: Int = 0,
   ) : ExecutionState()
 
   data class Finished(
@@ -28,6 +29,7 @@ sealed class ExecutionState {
     val cancelled: Boolean,
     val failedFiles: List<FailedFileDetail> = emptyList(),
     val finishedAtEpochMillis: Long = System.currentTimeMillis(),
+    val foldersDeleted: Int = 0,
   ) : ExecutionState()
 
   data class Error(val message: String) : ExecutionState()

@@ -726,6 +726,15 @@ private fun ResultCard(
         textAlign = TextAlign.Center,
       )
 
+      if (state.foldersDeleted > 0) {
+        Text(
+          text = stringResource(R.string.folders_removed_count, state.foldersDeleted),
+          style = MaterialTheme.typography.labelLarge,
+          color = onContainerColor,
+          modifier = Modifier.testTag("home_result_folders_removed"),
+        )
+      }
+
       var showFailedFiles by remember(state.finishedAtEpochMillis) { mutableStateOf(false) }
 
       if (state.failed > 0) {

@@ -231,4 +231,97 @@ class FileMoverTest {
     assertTrue(Files.exists(file2))
     assertTrue(Files.exists(file3))
   }
+
+  @Test
+  fun `moving last file from nested folders prunes empty parents up to but not including sourceRoot`() =
+    runTest {
+      val source = tempFolder.newFolder("Download").toPath()
+      val dest = tempFolder.newFolder("Archive").toPath()
+      val untouchedEmpty = source.resolve("PreExistingEmpty")
+      Files.createDirectories(untouchedEmpty)
+
+      val file = writeText(source, "Photos/2024/a.jpg", "photo")
+      val nested2024 = file.parent
+      val nestedPhotos = nested2024.parent
+
+      val rule =
+        compileRule(
+          Rule(
+            id = "prune-rule",
+            name = "Move Photos",
+            sourceFolders = listOf(source.toString()),
+            recursive = true,
+            conditions = listOf(Condition.ExtensionIn(setOf("jpg"))),
+            destinationFolder = dest.toString(),
+            conflictPolicy = ConflictPolicy.RENAME,
+          )
+        )
+
+      val progressEvents = mutableListOf<ProgressUpdate>()
+      val summary =
+        execute(
+          compiledRules = listOf(rule),
+          onProgress = { progressEvents.add(it) },
+          onFileResult = {},
+          isCancelled = { false },
+        )
+
+      assertEquals(1, summary.moved)
+      assertEquals(2, summary.foldersDeleted)
+      assertEquals(2, progressEvents.last().foldersDeleted)
+      assertFalse(Files.exists(nested2024))
+      assertFalse(Files.exists(nestedPhotos))
+      assertTrue(Files.exists(source))
+      assertTrue(Files.exists(dest))
+      assertTrue(Files.exists(untouchedEmpty))
+    }
+
+  @Test
+  fun `pruning stops when parent still contains another file or subfolder`() = runTest {
+    val source = tempFolder.newFolder("src_keep").toPath()
+    val dest = tempFolder.newFolder("dst_keep").toPath()
+
+    val movedFile = writeText(source, "Photos/2024/a.jpg", "photo")
+    val siblingFile = writeText(source, "Photos/keep.txt", "stay")
+    val folder2024 = movedFile.parent
+    val folderPhotos = folder2024.parent
+
+    val rule =
+      compileRule(
+        Rule(
+          id = "prune-stop",
+          name = "Move JPG only",
+          sourceFolders = listOf(source.toString()),
+          recursive = true,
+          conditions = listOf(Condition.ExtensionIn(setOf("jpg"))),
+          destinationFolder = dest.toString(),
+        )
+      )
+
+    val summary =
+      execute(
+        compiledRules = listOf(rule),
+        onProgress = {},
+        onFileResult = {},
+        isCancelled = { false },
+      )
+
+    assertEquals(1, summary.moved)
+    assertEquals(1, summary.foldersDeleted)
+    assertFalse(Files.exists(folder2024))
+    assertTrue(Files.exists(folderPhotos))
+    assertTrue(Files.exists(siblingFile))
+  }
+
+  @Test
+  fun `pruneEmptyParents never deletes sourceRoot or directories outside sourceRoot`() {
+    val root = tempFolder.newFolder("root_guard").toPath()
+    val outside = tempFolder.newFolder("outside_dir").toPath()
+
+    assertEquals(0, pruneEmptyParents(startDir = root, sourceRoot = root))
+    assertTrue(Files.exists(root))
+
+    assertEquals(0, pruneEmptyParents(startDir = outside, sourceRoot = root))
+    assertTrue(Files.exists(outside))
+  }
 }

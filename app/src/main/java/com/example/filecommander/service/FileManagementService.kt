@@ -125,6 +125,7 @@ class FileManagementService : Service() {
                     skipped = progress.skipped,
                     failed = progress.failed,
                     ruleName = progress.ruleName,
+                    foldersDeleted = progress.foldersDeleted,
                   )
                 ExecutionTracker.state.value = runningState
                 notifySafely(PROGRESS_NOTIFICATION_ID, buildProgressNotification(runningState))
@@ -150,6 +151,7 @@ class FileManagementService : Service() {
               cancelled = summary.cancelled,
               failedFiles = failedFiles.toList(),
               finishedAtEpochMillis = finishedAt,
+              foldersDeleted = summary.foldersDeleted,
             )
           ServiceLocator.appPreferences.saveLastRunSummary(
             LastRunSummary(
@@ -175,6 +177,7 @@ class FileManagementService : Service() {
                 failed = current.failed,
                 durationMs = 0L,
                 cancelled = true,
+                foldersDeleted = current.foldersDeleted,
               )
           }
           throw ce
@@ -282,7 +285,7 @@ class FileManagementService : Service() {
       } else {
         getString(R.string.notification_finished_title)
       }
-    val summary =
+    val baseSummary =
       if (state.total == 0) {
         getString(R.string.notification_no_matches)
       } else {
@@ -292,6 +295,12 @@ class FileManagementService : Service() {
           state.skipped,
           state.failed,
         )
+      }
+    val summary =
+      if (state.foldersDeleted > 0) {
+        "$baseSummary • ${getString(R.string.folders_removed_count, state.foldersDeleted)}"
+      } else {
+        baseSummary
       }
 
     return NotificationCompat.Builder(this, CHANNEL_RESULTS)

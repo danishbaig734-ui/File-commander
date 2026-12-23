@@ -32,6 +32,10 @@ interface RuleRepository {
   suspend fun delete(id: String)
 
   suspend fun setEnabled(id: String, enabled: Boolean)
+
+  suspend fun replaceAll(rules: List<Rule>)
+
+  suspend fun addAll(rules: List<Rule>)
 }
 
 /**
@@ -94,6 +98,35 @@ class DataStoreRuleRepository(
       if (updated != current) {
         preferences[RULES_JSON_KEY] = json.encodeToString(rulesListSerializer, updated)
       }
+    }
+  }
+
+  override suspend fun replaceAll(rules: List<Rule>) {
+    val normalized =
+      rules.map { rule ->
+        if (rule.id.isBlank()) rule.copy(id = UUID.randomUUID().toString()) else rule
+      }
+    dataStore.edit { preferences ->
+      preferences[RULES_JSON_KEY] = json.encodeToString(rulesListSerializer, normalized)
+    }
+  }
+
+  override suspend fun addAll(rules: List<Rule>) {
+    if (rules.isEmpty()) return
+    dataStore.edit { preferences ->
+      val current = decodeRules(preferences[RULES_JSON_KEY]).toMutableList()
+      val existingIds = current.map { it.id }.toMutableSet()
+      for (rule in rules) {
+        val resolvedId =
+          if (rule.id.isBlank() || rule.id in existingIds) {
+            UUID.randomUUID().toString()
+          } else {
+            rule.id
+          }
+        existingIds.add(resolvedId)
+        current.add(rule.copy(id = resolvedId))
+      }
+      preferences[RULES_JSON_KEY] = json.encodeToString(rulesListSerializer, current)
     }
   }
 

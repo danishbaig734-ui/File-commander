@@ -2,9 +2,12 @@ package com.example.filecommander.engine
 
 import com.example.filecommander.data.ConflictPolicy
 import java.io.IOException
+import java.nio.file.AccessDeniedException
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.CopyOption
+import java.nio.file.DirectoryNotEmptyException
 import java.nio.file.Files
+import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.util.Locale
@@ -20,6 +23,7 @@ data class ProgressUpdate(
   val skipped: Int,
   val failed: Int,
   val ruleName: String,
+  val foldersDeleted: Int = 0,
 )
 
 /** Per-file outcome emitted by [execute]. */
@@ -39,6 +43,7 @@ data class ExecutionSummary(
   val failed: Int,
   val durationMs: Long,
   val cancelled: Boolean,
+  val foldersDeleted: Int = 0,
 )
 
 private data class PlannedRuleMoves(val rule: CompiledRule, val files: List<Path>)
@@ -94,6 +99,7 @@ suspend fun execute(
     var moved = 0
     var skipped = 0
     var failed = 0
+    var foldersDeleted = 0
     var cancelled = false
 
     // Cache of destination folder -> lowercased filenames already present in that folder.
@@ -110,6 +116,7 @@ suspend fun execute(
             skipped = skipped,
             failed = failed,
             ruleName = ruleName,
+            foldersDeleted = foldersDeleted,
           )
         )
       }
@@ -210,6 +217,17 @@ suspend fun execute(
             existingNames.remove(originalKey)
           }
           moved++
+          val sourceParent = normalizedSource.parent
+          if (sourceParent != null && sourceParent != destinationDir) {
+            val matchingRoot =
+              rule.sourceFolders
+                .map { it.toAbsolutePath().normalize() }
+                .filter { normalizedSource.startsWith(it) }
+                .maxByOrNull { it.nameCount }
+            if (matchingRoot != null) {
+              foldersDeleted += pruneEmptyParents(startDir = sourceParent, sourceRoot = matchingRoot)
+            }
+          }
           onFileResult(FileResult.Moved(source = normalizedSource, destination = target))
         } catch (e: Exception) {
           failed++
@@ -234,8 +252,42 @@ suspend fun execute(
       failed = failed,
       durationMs = elapsedMs,
       cancelled = cancelled,
+      foldersDeleted = foldersDeleted,
     )
   }
+
+/**
+ * Deletes [startDir] and any now-empty ancestor directories strictly inside [sourceRoot].
+ * Never deletes [sourceRoot] itself and never traverses outside [sourceRoot].
+ */
+fun pruneEmptyParents(startDir: Path, sourceRoot: Path): Int {
+  val normalizedRoot = sourceRoot.toAbsolutePath().normalize()
+  var current: Path? = startDir.toAbsolutePath().normalize()
+  var deletedCount = 0
+
+  while (current != null && current != normalizedRoot && current.startsWith(normalizedRoot)) {
+    try {
+      val isEmpty = Files.list(current).use { stream -> !stream.findAny().isPresent }
+      if (!isEmpty) break
+      if (Files.deleteIfExists(current)) {
+        deletedCount++
+      } else {
+        break
+      }
+      current = current.parent
+    } catch (_: DirectoryNotEmptyException) {
+      break
+    } catch (_: NoSuchFileException) {
+      break
+    } catch (_: AccessDeniedException) {
+      break
+    } catch (_: SecurityException) {
+      break
+    }
+  }
+
+  return deletedCount
+}
 
 private fun readDirectoryNamesLowercase(directory: Path): MutableSet<String> {
   val names = mutableSetOf<String>()

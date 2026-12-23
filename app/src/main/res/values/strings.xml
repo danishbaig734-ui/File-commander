@@ -210,4 +210,27 @@
     <string name="editor_loop_warning_title">Possible file loop</string>
     <string name="editor_loop_warning_body">Destination is inside a source folder — files may loop. Save anyway?</string>
     <string name="editor_loop_save_anyway">Save anyway</string>
+
+    <!-- Empty Folder Pruning -->
+    <string name="folders_removed_count">Folders removed: %1$d</string>
+
+    <!-- Rules Backup Import / Export -->
+    <string name="cd_rules_menu">Rules backup options</string>
+    <string name="rules_export">Export rules</string>
+    <string name="rules_import">Import rules</string>
+    <string name="rules_export_empty">No rules to export</string>
+    <string name="rules_export_success">Exported %1$d rules</string>
+    <string name="rules_export_failed">Failed to export rules</string>
+    <string name="rules_import_failed">Failed to read backup file</string>
+    <string name="rules_import_invalid_title">Invalid backup file</string>
+    <string name="rules_import_invalid_body">The selected file could not be read as a valid File Commander rules backup.</string>
+    <string name="rules_import_empty_title">Backup contains no rules</string>
+    <string name="rules_import_empty_body">The selected backup file does not contain any valid rules to import.</string>
+    <string name="rules_import_confirm_title">Import %1$d rules?</string>
+    <string name="rules_import_confirm_body">Replace all existing rules or merge them with your current list.</string>
+    <string name="rules_import_confirm_body_skipped">Skipped %1$d invalid entries. Replace all existing rules or merge them with your current list.</string>
+    <string name="rules_import_replace_all">Replace all</string>
+    <string name="rules_import_merge">Merge</string>
+    <string name="rules_import_replaced_snackbar">Imported %1$d rules — Replaced existing rules</string>
+    <string name="rules_import_merged_snackbar">Imported %1$d rules — Merged with existing rules</string>
 </resources>

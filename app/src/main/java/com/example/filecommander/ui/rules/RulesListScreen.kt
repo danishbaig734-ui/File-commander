@@ -1,5 +1,7 @@
 package com.example.filecommander.ui.rules
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -28,9 +30,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Science
+import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -62,6 +66,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -72,11 +77,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.BuildConfig
 import com.example.R
+import com.example.filecommander.data.BackupImportResult
 import com.example.filecommander.data.Rule
+import com.example.filecommander.data.suggestedBackupFilename
 import com.example.filecommander.ui.common.formatShortFolderPath
 import com.example.filecommander.ui.common.toSummaryLabel
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun RulesListScreen(
   onCreateRule: () -> Unit,
@@ -84,11 +91,44 @@ fun RulesListScreen(
   modifier: Modifier = Modifier,
   viewModel: RulesListViewModel = viewModel(factory = RulesListViewModel.Factory),
 ) {
+  val context = LocalContext.current
   val rules by viewModel.rules.collectAsStateWithLifecycle()
   val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
   val runningDryRunRuleId by viewModel.runningDryRunRuleId.collectAsStateWithLifecycle()
+  val pendingImportDialog by viewModel.pendingImportDialog.collectAsStateWithLifecycle()
   val snackbarHostState = remember { SnackbarHostState() }
   var pendingDeleteRule by remember { mutableStateOf<Rule?>(null) }
+  var topMenuExpanded by remember { mutableStateOf(false) }
+
+  val exportEmptyMessage = stringResource(R.string.rules_export_empty)
+  val exportFailedMessage = stringResource(R.string.rules_export_failed)
+  val importFailedMessage = stringResource(R.string.rules_import_failed)
+
+  val createDocumentLauncher =
+    rememberLauncherForActivityResult(
+      contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+      if (uri != null) {
+        viewModel.exportRules(
+          contentResolver = context.contentResolver,
+          uri = uri,
+          formatSuccessMessage = { count -> context.getString(R.string.rules_export_success, count) },
+          emptyMessage = exportEmptyMessage,
+          errorMessage = exportFailedMessage,
+        )
+      }
+    }
+
+  val openDocumentLauncher =
+    rememberLauncherForActivityResult(contract = ActivityResultContracts.OpenDocument()) { uri ->
+      if (uri != null) {
+        viewModel.importRulesFromUri(
+          contentResolver = context.contentResolver,
+          uri = uri,
+          errorMessage = importFailedMessage,
+        )
+      }
+    }
 
   LaunchedEffect(viewModel) {
     viewModel.snackbarMessages.collect { message ->
@@ -115,6 +155,44 @@ fun RulesListScreen(
               modifier = Modifier.heightIn(min = 48.dp).testTag("rules_sample_data_button"),
             ) {
               Text(text = stringResource(R.string.rules_sample_data))
+            }
+          }
+          Box {
+            IconButton(
+              onClick = { topMenuExpanded = true },
+              modifier = Modifier.testTag("rules_top_overflow_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.MoreVert,
+                contentDescription = stringResource(R.string.cd_rules_menu),
+              )
+            }
+            DropdownMenu(
+              expanded = topMenuExpanded,
+              onDismissRequest = { topMenuExpanded = false },
+            ) {
+              DropdownMenuItem(
+                text = { Text(text = stringResource(R.string.rules_export)) },
+                leadingIcon = { Icon(Icons.Rounded.UploadFile, contentDescription = null) },
+                onClick = {
+                  topMenuExpanded = false
+                  if (rules.isEmpty()) {
+                    viewModel.notifyMessage(exportEmptyMessage)
+                  } else {
+                    createDocumentLauncher.launch(suggestedBackupFilename())
+                  }
+                },
+                modifier = Modifier.testTag("rules_export_menu_item"),
+              )
+              DropdownMenuItem(
+                text = { Text(text = stringResource(R.string.rules_import)) },
+                leadingIcon = { Icon(Icons.Rounded.Download, contentDescription = null) },
+                onClick = {
+                  topMenuExpanded = false
+                  openDocumentLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                },
+                modifier = Modifier.testTag("rules_import_menu_item"),
+              )
             }
           }
         },
@@ -207,6 +285,85 @@ fun RulesListScreen(
         }
       },
     )
+  }
+
+  when (val importState = pendingImportDialog) {
+    BackupImportResult.InvalidFile -> {
+      AlertDialog(
+        onDismissRequest = viewModel::dismissImportDialog,
+        title = { Text(text = stringResource(R.string.rules_import_invalid_title)) },
+        text = { Text(text = stringResource(R.string.rules_import_invalid_body)) },
+        confirmButton = {
+          TextButton(
+            onClick = viewModel::dismissImportDialog,
+            modifier = Modifier.testTag("rules_import_invalid_ok"),
+          ) {
+            Text(text = stringResource(R.string.common_ok))
+          }
+        },
+      )
+    }
+
+    is BackupImportResult.Empty -> {
+      AlertDialog(
+        onDismissRequest = viewModel::dismissImportDialog,
+        title = { Text(text = stringResource(R.string.rules_import_empty_title)) },
+        text = { Text(text = stringResource(R.string.rules_import_empty_body)) },
+        confirmButton = {
+          TextButton(
+            onClick = viewModel::dismissImportDialog,
+            modifier = Modifier.testTag("rules_import_empty_ok"),
+          ) {
+            Text(text = stringResource(R.string.common_ok))
+          }
+        },
+      )
+    }
+
+    is BackupImportResult.Ready -> {
+      val importedCount = importState.rules.size
+      val replacedMessage = stringResource(R.string.rules_import_replaced_snackbar, importedCount)
+      val mergedMessage = stringResource(R.string.rules_import_merged_snackbar, importedCount)
+      val bodyText =
+        if (importState.skippedCount > 0) {
+          stringResource(R.string.rules_import_confirm_body_skipped, importState.skippedCount)
+        } else {
+          stringResource(R.string.rules_import_confirm_body)
+        }
+
+      AlertDialog(
+        onDismissRequest = viewModel::dismissImportDialog,
+        title = { Text(text = stringResource(R.string.rules_import_confirm_title, importedCount)) },
+        text = { Text(text = bodyText) },
+        confirmButton = {
+          FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            TextButton(
+              onClick = viewModel::dismissImportDialog,
+              modifier = Modifier.heightIn(min = 48.dp).testTag("rules_import_cancel_button"),
+            ) {
+              Text(text = stringResource(R.string.common_cancel))
+            }
+            FilledTonalButton(
+              onClick = { viewModel.confirmImportMerge(importState.rules, mergedMessage) },
+              modifier = Modifier.heightIn(min = 48.dp).testTag("rules_import_merge_button"),
+            ) {
+              Text(text = stringResource(R.string.rules_import_merge))
+            }
+            Button(
+              onClick = { viewModel.confirmImportReplace(importState.rules, replacedMessage) },
+              modifier = Modifier.heightIn(min = 48.dp).testTag("rules_import_replace_button"),
+            ) {
+              Text(text = stringResource(R.string.rules_import_replace_all))
+            }
+          }
+        },
+      )
+    }
+
+    null -> Unit
   }
 }
 

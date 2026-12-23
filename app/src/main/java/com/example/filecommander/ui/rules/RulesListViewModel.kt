@@ -1,17 +1,23 @@
 package com.example.filecommander.ui.rules
 
+import android.content.ContentResolver
+import android.net.Uri
 import android.os.Environment
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.filecommander.data.BackupImportResult
 import com.example.filecommander.data.Condition
 import com.example.filecommander.data.ConflictPolicy
 import com.example.filecommander.data.Rule
 import com.example.filecommander.data.RuleRepository
 import com.example.filecommander.data.ServiceLocator
+import com.example.filecommander.data.decodeAndValidateRulesBackup
+import com.example.filecommander.data.encodeRulesBackup
 import com.example.filecommander.engine.dryRun
 import com.example.filecommander.ui.common.formatByteSize
 import java.io.File
+import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,6 +26,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -42,6 +49,9 @@ class RulesListViewModel(private val ruleRepository: RuleRepository) : ViewModel
 
   private val _runningDryRunRuleId = MutableStateFlow<String?>(null)
   val runningDryRunRuleId: StateFlow<String?> = _runningDryRunRuleId.asStateFlow()
+
+  private val _pendingImportDialog = MutableStateFlow<BackupImportResult?>(null)
+  val pendingImportDialog: StateFlow<BackupImportResult?> = _pendingImportDialog.asStateFlow()
 
   private val _snackbarMessages = MutableSharedFlow<String>(extraBufferCapacity = 4)
   val snackbarMessages: SharedFlow<String> = _snackbarMessages.asSharedFlow()
@@ -128,6 +138,88 @@ class RulesListViewModel(private val ruleRepository: RuleRepository) : ViewModel
       } finally {
         _runningDryRunRuleId.value = null
       }
+    }
+  }
+
+  fun notifyMessage(message: String) {
+    _snackbarMessages.tryEmit(message)
+  }
+
+  fun exportRules(
+    contentResolver: ContentResolver,
+    uri: Uri,
+    formatSuccessMessage: (Int) -> String,
+    emptyMessage: String,
+    errorMessage: String,
+  ) {
+    viewModelScope.launch {
+      try {
+        val allRules = ruleRepository.rules.first()
+        if (allRules.isEmpty()) {
+          _snackbarMessages.tryEmit(emptyMessage)
+          return@launch
+        }
+        val payload = encodeRulesBackup(allRules)
+        withContext(Dispatchers.IO) {
+          val stream = contentResolver.openOutputStream(uri)
+            ?: throw IOException("Unable to open destination file")
+          stream.use { out ->
+            out.write(payload.toByteArray(Charsets.UTF_8))
+            out.flush()
+          }
+        }
+        _snackbarMessages.tryEmit(formatSuccessMessage(allRules.size))
+      } catch (_: IOException) {
+        _snackbarMessages.tryEmit(errorMessage)
+      } catch (_: SecurityException) {
+        _snackbarMessages.tryEmit(errorMessage)
+      }
+    }
+  }
+
+  fun importRulesFromUri(
+    contentResolver: ContentResolver,
+    uri: Uri,
+    errorMessage: String,
+  ) {
+    viewModelScope.launch {
+      try {
+        val rawJson =
+          withContext(Dispatchers.IO) {
+            contentResolver.openInputStream(uri)?.use { stream ->
+              stream.bufferedReader(Charsets.UTF_8).readText()
+            }
+          }
+        if (rawJson == null) {
+          _snackbarMessages.tryEmit(errorMessage)
+          return@launch
+        }
+        _pendingImportDialog.value = decodeAndValidateRulesBackup(rawJson)
+      } catch (_: IOException) {
+        _snackbarMessages.tryEmit(errorMessage)
+      } catch (_: SecurityException) {
+        _snackbarMessages.tryEmit(errorMessage)
+      }
+    }
+  }
+
+  fun dismissImportDialog() {
+    _pendingImportDialog.value = null
+  }
+
+  fun confirmImportReplace(importedRules: List<Rule>, successMessage: String) {
+    _pendingImportDialog.value = null
+    viewModelScope.launch {
+      ruleRepository.replaceAll(importedRules)
+      _snackbarMessages.tryEmit(successMessage)
+    }
+  }
+
+  fun confirmImportMerge(importedRules: List<Rule>, successMessage: String) {
+    _pendingImportDialog.value = null
+    viewModelScope.launch {
+      ruleRepository.addAll(importedRules)
+      _snackbarMessages.tryEmit(successMessage)
     }
   }
 
