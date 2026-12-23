@@ -25,8 +25,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.filecommander.engine.ExecutionState
 import com.example.filecommander.engine.ExecutionTracker
 import com.example.filecommander.permissions.PermissionManager
+import com.example.filecommander.service.FileManagementService
 import com.example.filecommander.tile.TileRunnerService
 import com.example.filecommander.ui.FileCommanderApp
 import com.example.filecommander.ui.onboarding.OnboardingScreen
@@ -35,18 +37,26 @@ import kotlinx.coroutines.flow.MutableStateFlow
 
 class MainActivity : ComponentActivity() {
   private val onboardingRequest = MutableStateFlow(false)
+  private val autoStartRunRequest = MutableStateFlow(false)
+  private var autoStartHandled = false
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
     ExecutionTracker.resetIfStale()
-    consumeOnboardingExtra(intent)
+    if (savedInstanceState == null) {
+      consumeIntentExtras(intent)
+    } else {
+      autoStartHandled = savedInstanceState.getBoolean(KEY_AUTO_START_HANDLED, false)
+      autoStartRunRequest.value = savedInstanceState.getBoolean(KEY_AUTO_START_PENDING, false)
+    }
 
     setContent {
       val context = LocalContext.current
       val permissionManager = remember { PermissionManager(context) }
       val permissionState by permissionManager.state.collectAsStateWithLifecycle()
       val requestedOnboarding by onboardingRequest.collectAsStateWithLifecycle()
+      val requestedAutoStart by autoStartRunRequest.collectAsStateWithLifecycle()
 
       // Keep users in onboarding until All Files Access is granted and they tap Continue
       var onboardingDismissed by
@@ -106,6 +116,22 @@ class MainActivity : ComponentActivity() {
       FileCommanderTheme {
         val showOnboarding = !permissionState.allFilesGranted || !onboardingDismissed
 
+        // Start FileManagementService once after a tile auto_start_run launch when Home is ready.
+        LaunchedEffect(requestedAutoStart, showOnboarding, permissionState.allFilesGranted) {
+          if (
+            requestedAutoStart &&
+              !showOnboarding &&
+              permissionState.allFilesGranted &&
+              !autoStartHandled
+          ) {
+            autoStartHandled = true
+            autoStartRunRequest.value = false
+            if (ExecutionTracker.state.value !is ExecutionState.Running) {
+              FileManagementService.start(context)
+            }
+          }
+        }
+
         AnimatedContent(
           targetState = showOnboarding,
           transitionSpec = {
@@ -139,16 +165,33 @@ class MainActivity : ComponentActivity() {
     }
   }
 
+  override fun onSaveInstanceState(outState: Bundle) {
+    super.onSaveInstanceState(outState)
+    outState.putBoolean(KEY_AUTO_START_HANDLED, autoStartHandled)
+    outState.putBoolean(KEY_AUTO_START_PENDING, autoStartRunRequest.value)
+  }
+
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     setIntent(intent)
-    consumeOnboardingExtra(intent)
+    consumeIntentExtras(intent)
   }
 
-  private fun consumeOnboardingExtra(intent: Intent?) {
-    if (intent?.getBooleanExtra(TileRunnerService.EXTRA_SHOW_ONBOARDING, false) == true) {
+  private fun consumeIntentExtras(intent: Intent?) {
+    if (intent == null) return
+    if (intent.getBooleanExtra(TileRunnerService.EXTRA_SHOW_ONBOARDING, false)) {
       onboardingRequest.value = true
       intent.removeExtra(TileRunnerService.EXTRA_SHOW_ONBOARDING)
     }
+    if (intent.getBooleanExtra(TileRunnerService.EXTRA_AUTO_START_RUN, false)) {
+      autoStartHandled = false
+      autoStartRunRequest.value = true
+      intent.removeExtra(TileRunnerService.EXTRA_AUTO_START_RUN)
+    }
+  }
+
+  companion object {
+    private const val KEY_AUTO_START_HANDLED = "auto_start_handled"
+    private const val KEY_AUTO_START_PENDING = "auto_start_pending"
   }
 }

@@ -150,7 +150,7 @@
 
     <!-- Condition Bottom Sheet -->
     <string name="condition_sheet_title">Add condition</string>
-    <string name="condition_type_extension">Extension</string>
+    <string name="condition_type_extension">Extensions</string>
     <string name="condition_type_size_gt">Size &gt;</string>
     <string name="condition_type_size_lt">Size &lt;</string>
     <string name="condition_type_name_contains">Name contains</string>
@@ -163,6 +163,17 @@
     <string name="condition_name_hint">invoice</string>
     <string name="condition_pick_date">Select date</string>
     <string name="condition_add_button">Add Condition</string>
+
+    <!-- Inline Extensions Editor -->
+    <string name="extensions_quick_presets">Quick presets</string>
+    <string name="extensions_selected_count">Selected extensions (%1$d)</string>
+    <string name="extensions_clear_all">Clear all</string>
+    <string name="extensions_empty_helper">No extensions selected yet — tap a preset or add one below.</string>
+    <string name="extensions_custom_placeholder">e.g. psd</string>
+    <string name="extensions_add_button">Add</string>
+    <string name="extensions_invalid_snackbar">Only letters and numbers are allowed in extensions (e.g. psd, 7z).</string>
+    <string name="extensions_empty_error">Pick at least one file type or add an extension.</string>
+    <string name="cd_remove_extension">Remove %1$s extension</string>
 
     <!-- Folder Picker -->
     <string name="folder_picker_source_title">Add source folder</string>
@@ -180,6 +191,8 @@
     <!-- Quick Settings Tile -->
     <string name="tile_label_default">File Commander</string>
     <string name="tile_label_stop">Stop File Commander</string>
+    <string name="tile_subtitle_idle">Tap to run</string>
+    <string name="tile_subtitle_running">Moving files…</string>
     <string name="tile_grant_access_toast">Grant All Files Access first</string>
     <string name="tile_fallback_title">Open File Commander to start</string>
     <string name="tile_fallback_body">Android restricted starting the move from the background. Tap to open the app and run your rules.</string>

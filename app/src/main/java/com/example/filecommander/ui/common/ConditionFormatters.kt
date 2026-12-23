@@ -12,8 +12,11 @@ private val dateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy
 fun Condition.toSummaryLabel(): String =
   when (this) {
     is Condition.ExtensionIn -> {
-      val list = extensions.sorted().joinToString(", ")
-      "ext: $list"
+      when {
+        extensions.isEmpty() -> "ext: none"
+        extensions.size > 3 -> "ext: ${extensions.size} types"
+        else -> "ext: ${extensions.sorted().joinToString(", ")}"
+      }
     }
     is Condition.SizeGreaterThan -> "> ${formatByteSize(bytes)}"
     is Condition.SizeLessThan -> "< ${formatByteSize(bytes)}"

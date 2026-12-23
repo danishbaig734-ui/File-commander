@@ -72,9 +72,8 @@ fun AddConditionBottomSheet(
   onAddCondition: (Condition) -> Unit,
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-  var selectedKind by remember { mutableStateOf(ConditionKind.EXTENSION) }
+  var selectedKind by remember { mutableStateOf(ConditionKind.SIZE_GREATER) }
 
-  var extensionsInput by remember { mutableStateOf("") }
   var sizeInput by remember { mutableStateOf("") }
   var sizeUnit by remember { mutableStateOf(SizeUnit.MB) }
   var nameContainsInput by remember { mutableStateOf("") }
@@ -82,17 +81,9 @@ fun AddConditionBottomSheet(
   var showDatePicker by remember { mutableStateOf(false) }
 
   val parsedCondition: Condition? =
-    remember(selectedKind, extensionsInput, sizeInput, sizeUnit, nameContainsInput, selectedEpochMillis) {
+    remember(selectedKind, sizeInput, sizeUnit, nameContainsInput, selectedEpochMillis) {
       when (selectedKind) {
-        ConditionKind.EXTENSION -> {
-          val set =
-            extensionsInput
-              .split(",", " ", ";", "\n")
-              .map { it.trim().removePrefix(".").lowercase(Locale.ROOT) }
-              .filter { it.isNotEmpty() }
-              .toSet()
-          if (set.isEmpty()) null else Condition.ExtensionIn(set)
-        }
+        ConditionKind.EXTENSION -> null
         ConditionKind.SIZE_GREATER -> {
           val value = sizeInput.trim().toDoubleOrNull()
           if (value == null || value < 0.0) {
@@ -147,7 +138,14 @@ fun AddConditionBottomSheet(
         ConditionKind.entries.forEach { kind ->
           FilterChip(
             selected = selectedKind == kind,
-            onClick = { selectedKind = kind },
+            onClick = {
+              if (kind == ConditionKind.EXTENSION) {
+                onAddCondition(Condition.ExtensionIn(emptySet()))
+                onDismiss()
+              } else {
+                selectedKind = kind
+              }
+            },
             label = { Text(text = stringResource(kind.labelRes)) },
             modifier = Modifier.testTag("condition_kind_${kind.name.lowercase(Locale.ROOT)}"),
           )
@@ -155,16 +153,7 @@ fun AddConditionBottomSheet(
       }
 
       when (selectedKind) {
-        ConditionKind.EXTENSION -> {
-          OutlinedTextField(
-            value = extensionsInput,
-            onValueChange = { extensionsInput = it },
-            label = { Text(stringResource(R.string.condition_ext_label)) },
-            placeholder = { Text(stringResource(R.string.condition_ext_hint)) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag("condition_ext_input"),
-          )
-        }
+        ConditionKind.EXTENSION -> Unit
 
         ConditionKind.SIZE_GREATER,
         ConditionKind.SIZE_LESS -> {

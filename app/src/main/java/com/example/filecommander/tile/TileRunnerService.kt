@@ -2,6 +2,7 @@ package com.example.filecommander.tile
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -30,6 +31,10 @@ import kotlinx.coroutines.launch
 /**
  * Quick Settings tile allowing users to start or cancel File Commander runs directly from the
  * notification shade. Reflects live [ExecutionTracker.state].
+ *
+ * Long-press handling is routed by Android SystemUI directly to [MainActivity] via the
+ * `android.service.quicksettings.action.QS_TILE_PREFERENCES` intent-filter in AndroidManifest.xml
+ * because [TileService] does not provide an `onLongClick()` callback in the Android SDK.
  */
 class TileRunnerService : TileService() {
 
@@ -37,13 +42,13 @@ class TileRunnerService : TileService() {
 
   override fun onStartListening() {
     super.onStartListening()
-    updateTileForState(ExecutionTracker.state.value)
+    updateTile(ExecutionTracker.state.value)
 
     listenScope?.cancel()
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     listenScope = scope
     scope.launch {
-      ExecutionTracker.state.collect { state -> updateTileForState(state) }
+      ExecutionTracker.state.collect { state -> updateTile(state) }
     }
   }
 
@@ -61,6 +66,15 @@ class TileRunnerService : TileService() {
 
   override fun onClick() {
     super.onClick()
+    val runClick = { handleTileClick() }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && isLocked) {
+      unlockAndRun(runClick)
+    } else {
+      runClick()
+    }
+  }
+
+  private fun handleTileClick() {
     val permissionManager = PermissionManager(this)
     if (!permissionManager.isAllFilesAccessGranted()) {
       Toast.makeText(
@@ -68,7 +82,8 @@ class TileRunnerService : TileService() {
         getString(R.string.tile_grant_access_toast),
         Toast.LENGTH_SHORT,
       ).show()
-      openMainActivity(showOnboarding = true)
+      openAppFromTile(createMainActivityIntent(showOnboarding = true))
+      updateTile()
       return
     }
 
@@ -78,25 +93,33 @@ class TileRunnerService : TileService() {
     } else {
       try {
         FileManagementService.start(this)
-      } catch (_: Exception) {
-        postOpenAppToRunNotification()
+      } catch (e: IllegalStateException) {
+        if (
+          Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            e is ForegroundServiceStartNotAllowedException
+        ) {
+          openAppFromTile(createMainActivityIntent(autoStartRun = true))
+        } else {
+          postOpenAppToRunNotification()
+        }
       }
     }
+
+    updateTile()
   }
 
-  private fun updateTileForState(state: ExecutionState) {
+  private fun updateTile(state: ExecutionState = ExecutionTracker.state.value) {
     val tile = qsTile ?: return
     when (state) {
       is ExecutionState.Running -> {
         tile.state = Tile.STATE_ACTIVE
         tile.label = getString(R.string.tile_label_stop)
+        val subtitle = getString(R.string.tile_subtitle_running)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-          tile.subtitle =
-            if (state.total > 0) {
-              "${state.completed}/${state.total}"
-            } else {
-              getString(R.string.notification_scanning)
-            }
+          tile.subtitle = subtitle
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+          tile.stateDescription = subtitle
         }
       }
 
@@ -105,26 +128,38 @@ class TileRunnerService : TileService() {
       is ExecutionState.Error -> {
         tile.state = Tile.STATE_INACTIVE
         tile.label = getString(R.string.tile_label_default)
+        val subtitle = getString(R.string.tile_subtitle_idle)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-          tile.subtitle = null
+          tile.subtitle = subtitle
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+          tile.stateDescription = subtitle
         }
       }
     }
     tile.updateTile()
   }
 
-  private fun openMainActivity(showOnboarding: Boolean) {
-    val intent =
-      Intent(this, MainActivity::class.java).apply {
-        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        putExtra(EXTRA_SHOW_ONBOARDING, showOnboarding)
+  private fun createMainActivityIntent(
+    showOnboarding: Boolean = false,
+    autoStartRun: Boolean = false,
+  ): Intent =
+    Intent(this, MainActivity::class.java).apply {
+      flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+      if (showOnboarding) {
+        putExtra(EXTRA_SHOW_ONBOARDING, true)
       }
+      if (autoStartRun) {
+        putExtra(EXTRA_AUTO_START_RUN, true)
+      }
+    }
 
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+  private fun openAppFromTile(intent: Intent) {
+    if (Build.VERSION.SDK_INT >= 34) {
       val pendingIntent =
         PendingIntent.getActivity(
           this,
-          REQUEST_OPEN_ONBOARDING,
+          0,
           intent,
           PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -154,15 +189,11 @@ class TileRunnerService : TileService() {
       return
     }
 
-    val openIntent =
-      Intent(this, MainActivity::class.java).apply {
-        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-      }
     val pendingIntent =
       PendingIntent.getActivity(
         this,
         REQUEST_OPEN_APP_FALLBACK,
-        openIntent,
+        createMainActivityIntent(),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
       )
 
@@ -185,7 +216,7 @@ class TileRunnerService : TileService() {
 
   companion object {
     const val EXTRA_SHOW_ONBOARDING = "show_onboarding"
-    private const val REQUEST_OPEN_ONBOARDING = 3001
+    const val EXTRA_AUTO_START_RUN = "auto_start_run"
     private const val REQUEST_OPEN_APP_FALLBACK = 3002
     private const val NOTIFICATION_ID_TILE_FALLBACK = 1003
   }

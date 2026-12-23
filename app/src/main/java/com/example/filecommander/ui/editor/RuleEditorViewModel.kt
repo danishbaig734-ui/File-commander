@@ -8,6 +8,7 @@ import com.example.filecommander.data.ConflictPolicy
 import com.example.filecommander.data.Rule
 import com.example.filecommander.data.RuleRepository
 import com.example.filecommander.data.ServiceLocator
+import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -40,7 +41,9 @@ data class RuleEditorUiState(
     get() = destinationFolder.isNotBlank()
 
   val isConditionsValid: Boolean
-    get() = conditions.isNotEmpty()
+    get() =
+      conditions.isNotEmpty() &&
+        conditions.none { it is Condition.ExtensionIn && it.extensions.isEmpty() }
 
   val isValid: Boolean
     get() = isNameValid && isSourcesValid && isDestinationValid && isConditionsValid
@@ -87,6 +90,7 @@ class RuleEditorViewModel(
       viewModelScope.launch {
         val loaded = ruleRepository.getRule(initialRuleId)
         if (loaded != null) {
+          val normalizedConditions = normalizeExtensionConditions(loaded.conditions)
           baseline =
             EditorSnapshot(
               name = loaded.name,
@@ -94,7 +98,7 @@ class RuleEditorViewModel(
               destinationFolder = loaded.destinationFolder,
               recursive = loaded.recursive,
               conflictPolicy = loaded.conflictPolicy,
-              conditions = loaded.conditions,
+              conditions = normalizedConditions,
             )
           _uiState.value =
             RuleEditorUiState(
@@ -107,7 +111,7 @@ class RuleEditorViewModel(
               destinationFolder = loaded.destinationFolder,
               recursive = loaded.recursive,
               conflictPolicy = loaded.conflictPolicy,
-              conditions = loaded.conditions,
+              conditions = normalizedConditions,
               hasUnsavedChanges = false,
             )
         } else {
@@ -148,6 +152,18 @@ class RuleEditorViewModel(
     updateForm { state -> state.copy(conditions = state.conditions + condition) }
   }
 
+  fun updateConditionAt(index: Int, condition: Condition) {
+    updateForm { state ->
+      if (index !in state.conditions.indices) {
+        state
+      } else {
+        state.copy(
+          conditions = state.conditions.toMutableList().apply { this[index] = condition }
+        )
+      }
+    }
+  }
+
   fun removeConditionAt(index: Int) {
     updateForm { state ->
       if (index !in state.conditions.indices) {
@@ -171,7 +187,7 @@ class RuleEditorViewModel(
           enabled = current.enabled,
           sourceFolders = current.sourceFolders,
           recursive = current.recursive,
-          conditions = current.conditions,
+          conditions = normalizeExtensionConditions(current.conditions),
           destinationFolder = current.destinationFolder.trim(),
           conflictPolicy = current.conflictPolicy,
         )
@@ -179,6 +195,20 @@ class RuleEditorViewModel(
       _uiState.update { it.copy(isSaving = false, saved = true, hasUnsavedChanges = false) }
     }
   }
+
+  private fun normalizeExtensionConditions(conditions: List<Condition>): List<Condition> =
+    conditions.map { condition ->
+      if (condition is Condition.ExtensionIn) {
+        Condition.ExtensionIn(
+          condition.extensions
+            .map { it.trim().lowercase(Locale.ROOT).trimStart('.') }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        )
+      } else {
+        condition
+      }
+    }
 
   private fun updateForm(transform: (RuleEditorUiState) -> RuleEditorUiState) {
     _uiState.update { current ->

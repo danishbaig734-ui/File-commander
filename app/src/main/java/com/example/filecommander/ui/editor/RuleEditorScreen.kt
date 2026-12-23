@@ -5,8 +5,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -17,6 +15,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -34,7 +34,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -42,6 +41,9 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -53,6 +55,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,10 +66,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
+import com.example.filecommander.data.Condition
 import com.example.filecommander.data.ConflictPolicy
 import com.example.filecommander.ui.common.FolderPickerDialog
 import com.example.filecommander.ui.common.isDestinationInsideSource
 import com.example.filecommander.ui.common.toSummaryLabel
+import kotlinx.coroutines.launch
 
 private enum class ActiveFolderPicker {
   NONE,
@@ -74,7 +79,7 @@ private enum class ActiveFolderPicker {
   DESTINATION,
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RuleEditorScreen(
   ruleId: String?,
@@ -88,6 +93,11 @@ fun RuleEditorScreen(
   var showConditionSheet by remember { mutableStateOf(false) }
   var showDiscardDialog by remember { mutableStateOf(false) }
   var showLoopWarningDialog by remember { mutableStateOf(false) }
+  var pendingScrollToConditionIndex by remember { mutableStateOf<Int?>(null) }
+  val scrollState = rememberScrollState()
+  val snackbarHostState = remember { SnackbarHostState() }
+  val coroutineScope = rememberCoroutineScope()
+  val invalidExtensionMessage = stringResource(R.string.extensions_invalid_snackbar)
 
   val handleSaveClick: () -> Unit = {
     if (isDestinationInsideSource(uiState.destinationFolder, uiState.sourceFolders)) {
@@ -117,6 +127,7 @@ fun RuleEditorScreen(
     modifier = modifier.fillMaxSize(),
     containerColor = MaterialTheme.colorScheme.background,
     contentWindowInsets = WindowInsets(0, 0, 0, 0),
+    snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
     topBar = {
       TopAppBar(
         title = {
@@ -187,7 +198,7 @@ fun RuleEditorScreen(
           modifier =
             Modifier.widthIn(max = 600.dp)
               .fillMaxSize()
-              .verticalScroll(rememberScrollState())
+              .verticalScroll(scrollState)
               .padding(horizontal = 16.dp, vertical = 12.dp),
           verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
@@ -370,24 +381,107 @@ fun RuleEditorScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
             } else {
-              FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-              ) {
+              Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 uiState.conditions.forEachIndexed { index, condition ->
-                  InputChip(
-                    selected = false,
-                    onClick = { viewModel.removeConditionAt(index) },
-                    label = { Text(text = condition.toSummaryLabel(), maxLines = 1) },
-                    trailingIcon = {
-                      Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = stringResource(R.string.cd_remove_condition),
-                        modifier = Modifier.size(16.dp),
+                  val isEmptyExtensions =
+                    condition is Condition.ExtensionIn && condition.extensions.isEmpty()
+                  val bringIntoViewRequester = remember { BringIntoViewRequester() }
+
+                  LaunchedEffect(pendingScrollToConditionIndex, uiState.conditions.size) {
+                    if (pendingScrollToConditionIndex == index) {
+                      bringIntoViewRequester.bringIntoView()
+                      pendingScrollToConditionIndex = null
+                    }
+                  }
+
+                  Column(
+                    modifier =
+                      Modifier.fillMaxWidth().bringIntoViewRequester(bringIntoViewRequester),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                  ) {
+                    Surface(
+                      modifier = Modifier.fillMaxWidth().testTag("editor_condition_card_$index"),
+                      shape = RoundedCornerShape(14.dp),
+                      color = MaterialTheme.colorScheme.surfaceContainerLow,
+                      border =
+                        BorderStroke(
+                          width = 1.dp,
+                          color =
+                            if (isEmptyExtensions) {
+                              MaterialTheme.colorScheme.error
+                            } else {
+                              MaterialTheme.colorScheme.outlineVariant
+                            },
+                        ),
+                    ) {
+                      Column(
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                      ) {
+                        Row(
+                          modifier = Modifier.fillMaxWidth(),
+                          verticalAlignment = Alignment.CenterVertically,
+                          horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                          Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier.testTag("editor_condition_chip_$index"),
+                          ) {
+                            Text(
+                              text = condition.toSummaryLabel(),
+                              style = MaterialTheme.typography.labelMedium,
+                              color = MaterialTheme.colorScheme.onSurfaceVariant,
+                              maxLines = 1,
+                              overflow = TextOverflow.Ellipsis,
+                              modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
+                          }
+                          IconButton(
+                            onClick = { viewModel.removeConditionAt(index) },
+                            modifier = Modifier.testTag("editor_remove_condition_$index"),
+                          ) {
+                            Icon(
+                              imageVector = Icons.Rounded.Close,
+                              contentDescription = stringResource(R.string.cd_remove_condition),
+                              tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                          }
+                        }
+
+                        if (condition is Condition.ExtensionIn) {
+                          ExtensionsEditor(
+                            extensions = condition.extensions,
+                            onChange = { nextExtensions ->
+                              viewModel.updateConditionAt(
+                                index,
+                                Condition.ExtensionIn(nextExtensions),
+                              )
+                            },
+                            onInvalidInput = {
+                              coroutineScope.launch {
+                                snackbarHostState.showSnackbar(
+                                  message = invalidExtensionMessage,
+                                  duration = SnackbarDuration.Short,
+                                )
+                              }
+                            },
+                          )
+                        }
+                      }
+                    }
+
+                    if (isEmptyExtensions) {
+                      Text(
+                        text = stringResource(R.string.extensions_empty_error),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier =
+                          Modifier.padding(horizontal = 4.dp)
+                            .testTag("editor_condition_error_$index"),
                       )
-                    },
-                    modifier = Modifier.testTag("editor_condition_chip_$index"),
-                  )
+                    }
+                  }
                 }
               }
             }
@@ -458,7 +552,11 @@ fun RuleEditorScreen(
   if (showConditionSheet) {
     AddConditionBottomSheet(
       onDismiss = { showConditionSheet = false },
-      onAddCondition = viewModel::addCondition,
+      onAddCondition = { condition ->
+        val newIndex = uiState.conditions.size
+        viewModel.addCondition(condition)
+        pendingScrollToConditionIndex = newIndex
+      },
     )
   }
 
