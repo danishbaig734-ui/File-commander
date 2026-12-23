@@ -36,11 +36,9 @@ Created by **[Danish Baig](https://github.com/danishbaig734-ui)** · **Pixel Sof
 
 ## 📱 Screenshots
 
-| Home | Rules | AI Chat | Plan Review | Trash |
-| :---: | :---: | :---: | :---: | :---: |
-| ![Home Screenshot](docs/screenshots/home.png) | ![Rules Screenshot](docs/screenshots/rules.png) | ![AI Chat Screenshot](docs/screenshots/ai-chat.png) | ![Plan Review Screenshot](docs/screenshots/plan-review.png) | ![Trash Screenshot](docs/screenshots/trash.png) |
-
-> *Replace the placeholder paths in `docs/screenshots/` with captured emulator/device PNGs.*
+| Home | Rules | AI Chat |
+| :---: | :---: | :---: |
+| ![Home Screenshot](public/assets/aistudio/Screenshot_20261223-140553_File_Commander_a3a35302.png) | ![Rules Screenshot](public/assets/aistudio/Screenshot_20261223-140559_File_Commander_ecd78281.png) | ![AI Chat Screenshot](public/assets/aistudio/Screenshot_20261223-140603_File_Commander_47dc5693.png) |
 
 ---
 
