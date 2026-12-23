@@ -69,3 +69,12 @@ val DarkError = Color(0xFFF2B8B5)
 val DarkOnError = Color(0xFF601410)
 val DarkErrorContainer = Color(0xFF8C1D18)
 val DarkOnErrorContainer = Color(0xFFF9DEDC)
+
+// Semantic status tokens (preserved regardless of dynamic color palette)
+val LightSuccess = Color(0xFF15803D)
+val LightSuccessContainer = Color(0xFFDCFCE7)
+val LightOnSuccessContainer = Color(0xFF14532D)
+
+val DarkSuccess = Color(0xFF4ADE80)
+val DarkSuccessContainer = Color(0xFF0D3321)
+val DarkOnSuccessContainer = Color(0xFFBBF7D0)

@@ -1,6 +1,9 @@
 package com.example.filecommander.data
 
 import android.content.Context
+import com.example.filecommander.ai.AiSettingsRepository
+import com.example.filecommander.ai.DataStoreAiSettingsRepository
+import com.example.filecommander.ai.GeminiClient
 
 /**
  * Lightweight dependency holder exposing app-wide data singletons backed by Application context.
@@ -9,6 +12,8 @@ object ServiceLocator {
   @Volatile private var appContext: Context? = null
   @Volatile private var repositoryInstance: RuleRepository? = null
   @Volatile private var appPreferencesInstance: AppPreferences? = null
+  @Volatile private var aiSettingsRepositoryInstance: AiSettingsRepository? = null
+  @Volatile private var geminiClientInstance: GeminiClient? = null
 
   /**
    * Initializes the locator with an Application context. Safe to call multiple times.
@@ -48,6 +53,29 @@ object ServiceLocator {
             }
         }
 
+  /** Singleton [AiSettingsRepository] backed by the Application-scoped `"ai_settings"` DataStore. */
+  val aiSettingsRepository: AiSettingsRepository
+    get() =
+      aiSettingsRepositoryInstance
+        ?: synchronized(this) {
+          aiSettingsRepositoryInstance
+            ?: run {
+              val context = requireAppContext()
+              DataStoreAiSettingsRepository(context).also { aiSettingsRepositoryInstance = it }
+            }
+        }
+
+  /** Singleton [GeminiClient] backed by [aiSettingsRepository] and shared OkHttpClient. */
+  val geminiClient: GeminiClient
+    get() =
+      geminiClientInstance
+        ?: synchronized(this) {
+          geminiClientInstance
+            ?: GeminiClient(settingsRepository = aiSettingsRepository).also {
+              geminiClientInstance = it
+            }
+        }
+
   private fun requireAppContext(): Context =
     checkNotNull(appContext) {
       "ServiceLocator.init(context) must be called before accessing data singletons."
@@ -58,6 +86,8 @@ object ServiceLocator {
     synchronized(this) {
       repositoryInstance = null
       appPreferencesInstance = null
+      aiSettingsRepositoryInstance = null
+      geminiClientInstance = null
       appContext = null
     }
   }

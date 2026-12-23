@@ -15,6 +15,7 @@ object AppRoutes {
   const val EDITOR_NEW = "editor"
   const val EDITOR_WITH_ID = "editor/{ruleId}"
   const val ARG_RULE_ID = "ruleId"
+  const val AI_SETTINGS = "ai_settings"
 
   fun editorRoute(ruleId: String? = null): String =
     if (ruleId.isNullOrBlank()) EDITOR_NEW else "editor/$ruleId"

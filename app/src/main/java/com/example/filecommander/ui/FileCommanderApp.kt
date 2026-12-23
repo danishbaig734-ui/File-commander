@@ -40,6 +40,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.filecommander.permissions.PermissionState
+import com.example.filecommander.ui.ai.AiSettingsScreen
 import com.example.filecommander.ui.editor.RuleEditorScreen
 import com.example.filecommander.ui.home.HomeScreen
 import com.example.filecommander.ui.home.HomeViewModel
@@ -203,6 +204,9 @@ fun FileCommanderApp(
               ruleId = ruleId,
               onNavigateBack = { navController.popBackStack() },
             )
+          }
+          composable(AppRoutes.AI_SETTINGS) {
+            AiSettingsScreen(onNavigateBack = { navController.popBackStack() })
           }
         }
       }

@@ -233,4 +233,32 @@
     <string name="rules_import_merge">Merge</string>
     <string name="rules_import_replaced_snackbar">Imported %1$d rules — Replaced existing rules</string>
     <string name="rules_import_merged_snackbar">Imported %1$d rules — Merged with existing rules</string>
+
+    <!-- AI Settings -->
+    <string name="ai_settings_title">AI Settings</string>
+    <string name="ai_settings_subtitle">Gemini API configuration</string>
+    <string name="cd_ai_settings">AI Settings</string>
+    <string name="ai_settings_privacy_title">Private on-device storage</string>
+    <string name="ai_settings_privacy_body">Your API key is stored only in app-private storage and is sent exclusively to Google\'s Gemini endpoint.</string>
+    <string name="ai_settings_api_key_label">Gemini API key</string>
+    <string name="ai_settings_api_key_placeholder">Paste your API key</string>
+    <string name="ai_settings_key_saved_hint">Key saved securely on this device.</string>
+    <string name="ai_settings_key_missing_hint">Enter your API key to enable AI Organize.</string>
+    <string name="cd_show_api_key">Show API key</string>
+    <string name="cd_hide_api_key">Hide API key</string>
+    <string name="ai_settings_model_label">Model</string>
+    <string name="ai_settings_model_helper">Examples: gemini-2.5-flash, gemini-2.5-pro</string>
+    <string name="ai_settings_model_flash">gemini-2.5-flash</string>
+    <string name="ai_settings_model_pro">gemini-2.5-pro</string>
+    <string name="ai_settings_save">Save settings</string>
+    <string name="ai_settings_saved_snackbar">AI settings saved</string>
+    <string name="ai_settings_test_connection">Test connection</string>
+    <string name="ai_settings_testing">Testing…</string>
+    <string name="ai_settings_test_success">OK — Connected to Gemini</string>
+    <string name="ai_settings_test_error_fallback">Connection failed</string>
+    <string name="ai_settings_clear_key">Clear key</string>
+    <string name="ai_settings_clear_confirm_title">Clear API key?</string>
+    <string name="ai_settings_clear_confirm_body">This removes your saved Gemini API key from this device. Your selected model will be kept.</string>
+    <string name="ai_settings_clear_confirm_action">Clear key</string>
+    <string name="ai_settings_key_cleared_snackbar">API key cleared</string>
 </resources>
