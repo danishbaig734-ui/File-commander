@@ -137,10 +137,15 @@ jobs:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           IS_PRIVATE_REPO: ${{ github.event.repository.private }}
         run: |
           set -euo pipefail
-          if [ -z "$RELEASE_STORE_PASSWORD" ] || [ -z "$RELEASE_KEY_PASSWORD" ]; then
+          STORE_PW="${RELEASE_STORE_PASSWORD:-$RELEASE_KEY_PASSWORD}"
+          KEY_PW="${RELEASE_KEY_PASSWORD:-$RELEASE_STORE_PASSWORD}"
+          SRC_ALIAS="${RELEASE_KEY_ALIAS:-filecommander}"
+
+          if [ -z "$STORE_PW" ] || [ -z "$KEY_PW" ]; then
             echo "::error::Missing RELEASE_STORE_PASSWORD and/or RELEASE_KEY_PASSWORD repository secrets." >&2
             echo "Add both under Settings -> Secrets and variables -> Actions before running a signed release build." >&2
             exit 1
@@ -156,9 +161,9 @@ jobs:
             keytool -genkeypair -v \
               -keystore release.keystore \
               -storetype JKS \
-              -storepass "$RELEASE_STORE_PASSWORD" \
-              -alias upload \
-              -keypass "$RELEASE_KEY_PASSWORD" \
+              -storepass "$STORE_PW" \
+              -alias "$SRC_ALIAS" \
+              -keypass "$KEY_PW" \
               -keyalg RSA \
               -keysize 2048 \
               -validity 10000 \
@@ -177,12 +182,38 @@ jobs:
             exit 1
           fi
 
+          # Create an ephemeral CI copy matching app/build.gradle.kts's protected signingConfig alias
+          # without altering release.keystore, the private key, or the signing certificate.
+          cp release.keystore ci-release.keystore
+          if ! keytool -list -keystore ci-release.keystore -storepass "$STORE_PW" -alias upload >/dev/null 2>&1; then
+            echo "Preparing ephemeral CI keystore copy for alias '$SRC_ALIAS' (same key & certificate)..."
+            if ! keytool -changealias \
+              -keystore ci-release.keystore \
+              -alias "$SRC_ALIAS" \
+              -destalias upload \
+              -storepass "$STORE_PW" \
+              -keypass "$KEY_PW" 2>/dev/null; then
+              keytool -changealias \
+                -keystore ci-release.keystore \
+                -alias "$SRC_ALIAS" \
+                -destalias upload \
+                -storepass "$STORE_PW"
+            fi
+          fi
+
       - name: Build signed release APK and AAB
         env:
-          KEYSTORE_PATH: ${{ github.workspace }}/release.keystore
-          STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          KEYSTORE_PATH: ${{ github.workspace }}/ci-release.keystore
+          STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD || secrets.RELEASE_KEY_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD || secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
         run: ./gradlew assembleRelease bundleRelease --stacktrace
+
+      - name: Clean up ephemeral CI keystore copy
+        if: always()
+        run: rm -f ci-release.keystore
 
       - name: Rename release outputs
         id: artifacts
