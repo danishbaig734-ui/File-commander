@@ -45,7 +45,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -58,7 +57,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,13 +72,12 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
 import com.example.filecommander.ai.trash.TrashManager
 import com.example.filecommander.ui.common.FolderPickerDialog
-import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AiOrganizeScreen(
   onOpenSettings: () -> Unit,
-  onOpenTrash: (String) -> Unit,
+  onOpenTrash: () -> Unit,
   onNavigateToReview: () -> Unit,
   modifier: Modifier = Modifier,
   viewModel: AiOrganizeViewModel = viewModel(factory = AiOrganizeViewModel.Factory),
@@ -89,9 +86,6 @@ fun AiOrganizeScreen(
   val lifecycleOwner = LocalLifecycleOwner.current
   var showFolderPicker by remember { mutableStateOf(false) }
   val snackbarHostState = remember { SnackbarHostState() }
-  val scope = rememberCoroutineScope()
-  val chooseFolderFirst = stringResource(R.string.trash_choose_folder_first)
-  val chooseFolderLabel = stringResource(R.string.ai_organize_choose_folder)
 
   DisposableEffect(lifecycleOwner, viewModel) {
     viewModel.refreshTrashSummary()
@@ -104,23 +98,7 @@ fun AiOrganizeScreen(
     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
   }
 
-  val handleOpenTrash: () -> Unit = {
-    val folder = uiState.selectedFolder
-    if (!folder.isNullOrBlank()) {
-      onOpenTrash(folder)
-    } else {
-      scope.launch {
-        val result =
-          snackbarHostState.showSnackbar(
-            message = chooseFolderFirst,
-            actionLabel = chooseFolderLabel,
-          )
-        if (result == SnackbarResult.ActionPerformed) {
-          showFolderPicker = true
-        }
-      }
-    }
-  }
+  val handleOpenTrash: () -> Unit = onOpenTrash
 
   LaunchedEffect(uiState.readyForReviewEvent) {
     if (uiState.readyForReviewEvent) {
@@ -294,7 +272,7 @@ fun AiOrganizeScreen(
               )
             }
 
-            if (uiState.trashSummary.fileCount > 0 && !uiState.selectedFolder.isNullOrBlank()) {
+            if (uiState.trashSummary.fileCount > 0) {
               val sizeText =
                 remember(uiState.trashSummary.totalSizeBytes) {
                   TrashManager.formatBytes(uiState.trashSummary.totalSizeBytes)

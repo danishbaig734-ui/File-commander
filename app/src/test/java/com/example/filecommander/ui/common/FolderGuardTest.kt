@@ -61,6 +61,25 @@ class FolderGuardTest {
   }
 
   @Test
+  fun rejectsUnifiedTrashFolderAndChildren() {
+    val roots = setOf(Paths.get("/storage/emulated/0"))
+    val badPaths =
+      listOf(
+        "/storage/emulated/0/.filecommander_trash",
+        "/storage/emulated/0/.filecommander_trash/run-123",
+        "/storage/emulated/0/.filecommander_trash/run-123/Documents",
+        "/storage/1234-5678/.filecommander_trash",
+      )
+    for (bad in badPaths) {
+      val result = FolderGuard.check(Paths.get(bad), roots)
+      assertFalse("Expected $bad to be rejected", result.allowed)
+      assertTrue(result.isTrashFolder)
+      assertEquals(FolderGuard.REASON_TRASH_FOLDER, result.reason)
+      assertEquals(FolderGuard.REASON_TRASH_FOLDER_PICKER, FolderGuard.pickerWarningFor(result))
+    }
+  }
+
+  @Test
   fun allowsNormalSubfoldersAndAndroidMedia() {
     val roots = setOf(Paths.get("/storage/emulated/0"))
     val valid =

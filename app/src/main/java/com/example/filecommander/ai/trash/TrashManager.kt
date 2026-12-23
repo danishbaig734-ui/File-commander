@@ -1,5 +1,6 @@
 package com.example.filecommander.ai.trash
 
+import android.os.Environment
 import com.example.filecommander.ai.plan.Validator
 import com.example.filecommander.engine.ops.TRASH_DIR_NAME
 import com.example.filecommander.engine.ops.TrashManifest
@@ -8,6 +9,7 @@ import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.Paths
 import java.nio.file.StandardCopyOption
 import java.util.Comparator
 import java.util.Locale
@@ -19,13 +21,18 @@ data class TrashItem(
   val runId: String,
   val runDir: Path,
   val trashedFile: Path,
+  val originalAbsolutePath: String,
   val originalRelativePath: String,
+  val trashRelativePath: String,
   val name: String,
   val sizeBytes: Long,
   val trashedAt: Long,
   val reason: String?,
   val hasManifest: Boolean,
-)
+) {
+  val displayOriginalPath: String
+    get() = originalRelativePath.ifBlank { originalAbsolutePath }
+}
 
 data class TrashRun(
   val runId: String,
@@ -50,53 +57,111 @@ data class RestoreResult(
   val failures: List<Pair<String, String>>,
 )
 
+/** Returns the single unified global trash directory for the whole app. */
+fun getUnifiedTrashRoot(): Path = TrashManager.getUnifiedTrashRoot()
+
 /**
- * Pure Kotlin / NIO manager for `<root>/.filecommander_trash/<runId>/`.
+ * Pure Kotlin / NIO manager for the single unified trash root
+ * (`<storageRoot>/.filecommander_trash/<runId>/`).
  *
  * Handles loading manifests (falling back gracefully when missing or corrupt), restoring files
- * without overwriting existing destinations or pruning parents, and recursively emptying runs.
+ * back to their recorded `originalAbsolutePath` without overwriting existing destinations,
+ * undoing the latest trash run, and recursively emptying all runs.
  */
 object TrashManager {
-  private const val MANIFEST_FILE_NAME = "manifest.json"
+  const val MANIFEST_FILE_NAME = "manifest.json"
   private val json = Json {
     ignoreUnknownKeys = true
     prettyPrint = true
     encodeDefaults = true
   }
 
-  fun trashRoot(root: Path): Path =
-    root.toAbsolutePath().normalize().resolve(TRASH_DIR_NAME).normalize()
+  @Volatile private var testStorageRootOverride: Path? = null
+  @Volatile private var testTrashRootOverride: Path? = null
 
-  suspend fun loadSummary(root: Path): TrashSummary =
+  /** Returns the device external storage root (or test override in JVM unit tests). */
+  fun getStorageRoot(): Path =
+    testStorageRootOverride
+      ?: Environment.getExternalStorageDirectory().toPath().toAbsolutePath().normalize()
+
+  /**
+   * Returns the unified global trash root:
+   * `<externalStorageDirectory>/.filecommander_trash`.
+   */
+  fun getUnifiedTrashRoot(): Path =
+    testTrashRootOverride
+      ?: Environment.getExternalStorageDirectory().toPath().resolve(TRASH_DIR_NAME).normalize()
+
+  /** Safe variant that returns null if external storage root is unavailable in unit tests. */
+  fun getStorageRootOrNull(): Path? =
+    runCatching { getStorageRoot().toAbsolutePath().normalize() }.getOrNull()
+
+  /** Safe variant that returns null if external storage root is unavailable in unit tests. */
+  fun getUnifiedTrashRootOrNull(): Path? =
+    runCatching { getUnifiedTrashRoot().toAbsolutePath().normalize() }.getOrNull()
+
+  /** Overrides storage/trash roots for isolated unit tests. Pass null to restore defaults. */
+  internal fun setRootsForTest(
+    storageRoot: Path?,
+    trashRoot: Path? = storageRoot?.toAbsolutePath()?.normalize()?.resolve(TRASH_DIR_NAME)?.normalize(),
+  ) {
+    testStorageRootOverride = storageRoot?.toAbsolutePath()?.normalize()
+    testTrashRootOverride = trashRoot?.toAbsolutePath()?.normalize()
+  }
+
+  /**
+   * Computes a normalized `/` relative path from [storageRoot] to [path], or null if [path] is
+   * outside [storageRoot] or cannot be relativized.
+   */
+  fun computeRelativeFromStorageRoot(
+    path: Path,
+    storageRoot: Path = getStorageRoot(),
+  ): String? {
+    val abs = path.toAbsolutePath().normalize()
+    val rootNorm = storageRoot.toAbsolutePath().normalize()
+    return try {
+      if (abs.startsWith(rootNorm) && abs != rootNorm) {
+        rootNorm
+          .relativize(abs)
+          .toString()
+          .replace('\\', '/')
+          .trimStart('/')
+          .takeIf { it.isNotEmpty() }
+      } else {
+        null
+      }
+    } catch (_: IllegalArgumentException) {
+      null
+    }
+  }
+
+  suspend fun loadSummary(): TrashSummary =
     withContext(Dispatchers.IO) {
-      val runs = loadRunsInternal(root)
+      val runs = loadRunsInternal()
       TrashSummary(
         fileCount = runs.sumOf { it.fileCount },
         totalSizeBytes = runs.sumOf { it.totalSizeBytes },
       )
     }
 
-  suspend fun loadRuns(root: Path): List<TrashRun> =
-    withContext(Dispatchers.IO) { loadRunsInternal(root) }
+  suspend fun loadRuns(): List<TrashRun> =
+    withContext(Dispatchers.IO) { loadRunsInternal() }
 
-  suspend fun restoreItem(root: Path, item: TrashItem): Result<Path> =
+  suspend fun restoreItem(item: TrashItem): Result<Path> =
     withContext(Dispatchers.IO) {
       runCatching {
-        val rootNorm = root.toAbsolutePath().normalize()
         val source = item.trashedFile.toAbsolutePath().normalize()
         if (!Files.exists(source, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(source)) {
           throw IOException("Trashed file no longer exists")
         }
 
-        val safeRel =
-          Validator.sanitizeDestRelative(rootNorm, item.originalRelativePath)
-            ?: throw IOException("Invalid original relative path")
-        val requestedTarget = rootNorm.resolve(safeRel).normalize()
-        if (!requestedTarget.startsWith(rootNorm) || requestedTarget == rootNorm) {
-          throw IOException("Restore target escaped root folder")
+        val requestedTarget = resolveRestoreTarget(item)
+        val trashRoot = getUnifiedTrashRootOrNull()
+        if (trashRoot != null && requestedTarget.startsWith(trashRoot)) {
+          throw IOException("Restore target cannot be inside Trash")
         }
 
-        val targetDir = requestedTarget.parent ?: rootNorm
+        val targetDir = requestedTarget.parent ?: throw IOException("Invalid original parent folder")
         Files.createDirectories(targetDir)
 
         val finalTarget = resolveNonConflictingTarget(targetDir, requestedTarget.fileName.toString())
@@ -105,23 +170,33 @@ object TrashManager {
         // Update manifest.json if present (remove restored entry or delete empty manifest).
         updateManifestAfterRestore(item)
 
+        val runDir = item.runDir.toAbsolutePath().normalize()
+        // If no trashed files remain in this run folder, remove manifest.json as well.
+        if (!hasRemainingTrashedFiles(runDir)) {
+          runCatching { Files.deleteIfExists(runDir.resolve(MANIFEST_FILE_NAME)) }
+        }
+
         // Clean empty subdirectories inside the run folder up to and including runDir itself.
-        pruneEmptyTrashDirs(startDir = source.parent, runDir = item.runDir.toAbsolutePath().normalize())
+        pruneEmptyTrashDirs(startDir = source.parent, runDir = runDir)
+        if (!hasRemainingTrashedFiles(runDir)) {
+          pruneEmptyTrashDirs(startDir = runDir, runDir = runDir)
+        }
 
         finalTarget
       }
     }
 
-  suspend fun restoreRun(root: Path, run: TrashRun): RestoreResult =
+  suspend fun restoreRun(run: TrashRun): RestoreResult =
     withContext(Dispatchers.IO) {
       var restored = 0
       val failures = mutableListOf<Pair<String, String>>()
       for (item in run.items) {
-        val result = restoreItem(root, item)
+        val result = restoreItem(item)
         result.fold(
           onSuccess = { restored++ },
           onFailure = { error ->
-            failures.add(item.originalRelativePath to (error.message ?: "Restore failed"))
+            val label = item.originalAbsolutePath.ifBlank { item.originalRelativePath }
+            failures.add(label to (error.message ?: "Restore failed"))
           },
         )
       }
@@ -129,12 +204,23 @@ object TrashManager {
     }
 
   /**
-   * Recursively deletes all run subdirectories under `<root>/.filecommander_trash`.
-   * The trash root directory itself may remain empty.
+   * Restores all trashed files from the most recent run in the unified trash back to their
+   * recorded original paths.
    */
-  suspend fun emptyTrash(root: Path): Int =
+  suspend fun undoLastRun(): RestoreResult =
     withContext(Dispatchers.IO) {
-      val trashDir = trashRoot(root)
+      val latestRun = loadRunsInternal().firstOrNull()
+        ?: return@withContext RestoreResult(restored = 0, failures = emptyList())
+      restoreRun(latestRun)
+    }
+
+  /**
+   * Permanently deletes all run subdirectories (and stray files) inside [getUnifiedTrashRoot].
+   * The unified trash root directory itself may remain empty.
+   */
+  suspend fun emptyTrash(): Int =
+    withContext(Dispatchers.IO) {
+      val trashDir = getUnifiedTrashRootOrNull() ?: return@withContext 0
       if (!Files.isDirectory(trashDir) || Files.isSymbolicLink(trashDir)) {
         return@withContext 0
       }
@@ -148,7 +234,12 @@ object TrashManager {
         }
 
       for (child in children) {
-        if (Files.isSymbolicLink(child) || !Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS)) {
+        if (Files.isSymbolicLink(child)) {
+          runCatching { Files.deleteIfExists(child) }
+          continue
+        }
+        if (!Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS)) {
+          runCatching { Files.deleteIfExists(child) }
           continue
         }
         try {
@@ -172,8 +263,27 @@ object TrashManager {
       deletedRuns
     }
 
-  private fun loadRunsInternal(root: Path): List<TrashRun> {
-    val trashDir = trashRoot(root)
+  private fun resolveRestoreTarget(item: TrashItem): Path {
+    val absRaw = item.originalAbsolutePath.trim()
+    if (absRaw.isNotEmpty()) {
+      return Paths.get(absRaw).toAbsolutePath().normalize()
+    }
+
+    val storageRoot =
+      getStorageRootOrNull()
+        ?: throw IOException("Original path is missing from trash entry")
+    val safeRel =
+      Validator.sanitizeDestRelative(storageRoot, item.originalRelativePath)
+        ?: throw IOException("Invalid original relative path")
+    val target = storageRoot.resolve(safeRel).normalize()
+    if (!target.startsWith(storageRoot) || target == storageRoot) {
+      throw IOException("Restore target escaped storage root")
+    }
+    return target
+  }
+
+  private fun loadRunsInternal(): List<TrashRun> {
+    val trashDir = getUnifiedTrashRootOrNull() ?: return emptyList()
     if (!Files.isDirectory(trashDir) || Files.isSymbolicLink(trashDir)) {
       return emptyList()
     }
@@ -204,6 +314,7 @@ object TrashManager {
     val normRunDir = runDir.toAbsolutePath().normalize()
     val runId = normRunDir.fileName?.toString().orEmpty()
     val manifestFile = normRunDir.resolve(MANIFEST_FILE_NAME)
+    val storageRoot = getStorageRootOrNull()
 
     val parsedManifest =
       if (Files.isRegularFile(manifestFile, LinkOption.NOFOLLOW_LINKS)) {
@@ -221,14 +332,17 @@ object TrashManager {
     if (parsedManifest != null) {
       for (entry in parsedManifest.entries) {
         val relPath = entry.originalRelativePath.replace('\\', '/').trimStart('/')
-        val parentRel = relPath.substringBeforeLast('/', missingDelimiterValue = "")
-        val actualFile =
-          if (parentRel.isNotEmpty()) {
-            normRunDir.resolve(parentRel).resolve(entry.name).normalize()
-          } else {
-            normRunDir.resolve(entry.name).normalize()
-          }
-        if (!actualFile.startsWith(normRunDir)) continue
+        val trashRel =
+          entry.trashRelativePath
+            .replace('\\', '/')
+            .trimStart('/')
+            .ifBlank {
+              // Legacy fallback for manifests created before trashRelativePath was stored.
+              val parentRel = relPath.substringBeforeLast('/', missingDelimiterValue = "")
+              if (parentRel.isNotEmpty()) "$parentRel/${entry.name}" else entry.name
+            }
+        val actualFile = normRunDir.resolve(trashRel).normalize()
+        if (!actualFile.startsWith(normRunDir) || actualFile == normRunDir) continue
         if (!Files.isRegularFile(actualFile, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(actualFile)) {
           continue
         }
@@ -238,14 +352,24 @@ object TrashManager {
           } catch (_: Exception) {
             entry.size.coerceAtLeast(0L)
           }
+        val origAbs =
+          entry.originalAbsolutePath.trim().ifBlank {
+            if (storageRoot != null && relPath.isNotEmpty()) {
+              runCatching { storageRoot.resolve(relPath).normalize().toString() }.getOrDefault("")
+            } else {
+              ""
+            }
+          }
         trackedFiles.add(actualFile)
         items.add(
           TrashItem(
             runId = parsedManifest.runId.ifBlank { runId },
             runDir = normRunDir,
             trashedFile = actualFile,
-            originalRelativePath = relPath,
-            name = entry.name,
+            originalAbsolutePath = origAbs,
+            originalRelativePath = relPath.ifBlank { trashRel },
+            trashRelativePath = trashRel,
+            name = entry.name.ifBlank { actualFile.fileName?.toString().orEmpty() },
             sizeBytes = size,
             trashedAt = entry.trashedAt,
             reason = entry.reason?.trim()?.takeIf { it.isNotEmpty() },
@@ -268,6 +392,10 @@ object TrashManager {
             val normFile = file.toAbsolutePath().normalize()
             if (normFile in trackedFiles) return@forEach
             val rel = normRunDir.relativize(normFile).toString().replace('\\', '/')
+            val origAbs =
+              storageRoot?.let { root ->
+                runCatching { root.resolve(rel).normalize().toString() }.getOrNull()
+              }.orEmpty()
             val size =
               try {
                 Files.size(normFile)
@@ -285,7 +413,9 @@ object TrashManager {
                 runId = runId,
                 runDir = normRunDir,
                 trashedFile = normFile,
+                originalAbsolutePath = origAbs,
                 originalRelativePath = rel,
+                trashRelativePath = rel,
                 name = normFile.fileName?.toString().orEmpty(),
                 sizeBytes = size,
                 trashedAt = modified,
@@ -312,7 +442,7 @@ object TrashManager {
       runId = parsedManifest?.runId?.ifBlank { runId } ?: runId,
       runDir = normRunDir,
       createdAt = createdAt,
-      items = items.sortedBy { it.originalRelativePath },
+      items = items.sortedBy { it.displayOriginalPath },
     )
   }
 
@@ -323,10 +453,19 @@ object TrashManager {
     try {
       val raw = String(Files.readAllBytes(manifestFile), Charsets.UTF_8)
       val manifest = json.decodeFromString(TrashManifest.serializer(), raw)
+      val itemTrashRel = item.trashRelativePath.replace('\\', '/').trimStart('/')
       val remaining =
         manifest.entries.filterNot { entry ->
-          entry.originalRelativePath.replace('\\', '/').trimStart('/') == item.originalRelativePath &&
-            entry.name == item.name
+          val entryTrashRel = entry.trashRelativePath.replace('\\', '/').trimStart('/')
+          when {
+            entryTrashRel.isNotEmpty() && itemTrashRel.isNotEmpty() ->
+              entryTrashRel == itemTrashRel
+            entry.originalAbsolutePath.isNotBlank() && item.originalAbsolutePath.isNotBlank() ->
+              entry.originalAbsolutePath == item.originalAbsolutePath && entry.name == item.name
+            else ->
+              entry.originalRelativePath.replace('\\', '/').trimStart('/') == item.originalRelativePath &&
+                entry.name == item.name
+          }
         }
       if (remaining.isEmpty()) {
         Files.deleteIfExists(manifestFile)
@@ -338,7 +477,23 @@ object TrashManager {
         )
       }
     } catch (_: Exception) {
-      // Corrupt manifest: leave untouched rather than losing metadata
+      // Corrupt manifest: leave untouched until run folder is empty
+    }
+  }
+
+  private fun hasRemainingTrashedFiles(runDir: Path): Boolean {
+    if (!Files.isDirectory(runDir, LinkOption.NOFOLLOW_LINKS)) return false
+    val manifestFile = runDir.resolve(MANIFEST_FILE_NAME)
+    return try {
+      Files.walk(runDir).use { stream ->
+        stream.anyMatch { path ->
+          path != runDir &&
+            path != manifestFile &&
+            (Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(path))
+        }
+      }
+    } catch (_: Exception) {
+      true
     }
   }
 

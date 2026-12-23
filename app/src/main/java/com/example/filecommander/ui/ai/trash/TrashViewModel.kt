@@ -6,9 +6,6 @@ import androidx.lifecycle.viewModelScope
 import com.example.filecommander.ai.trash.TrashItem
 import com.example.filecommander.ai.trash.TrashManager
 import com.example.filecommander.ai.trash.TrashRun
-import com.example.filecommander.ui.common.FolderGuard
-import java.nio.file.Path
-import java.nio.file.Paths
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,7 +21,6 @@ sealed interface TrashFeedback {
 }
 
 data class TrashUiState(
-  val rootPath: String = "",
   val trashFolderPath: String = "",
   val runs: List<TrashRun> = emptyList(),
   val isLoading: Boolean = true,
@@ -40,16 +36,13 @@ data class TrashUiState(
     get() = runs.sumOf { it.totalSizeBytes }
 }
 
-class TrashViewModel(private val rootPathString: String) : ViewModel() {
-
-  private val rootPath: Path? =
-    rootPathString.takeIf { it.isNotBlank() }?.let { runCatching { Paths.get(it) }.getOrNull() }
+/** Manages state for the single unified global Trash screen. */
+class TrashViewModel : ViewModel() {
 
   private val _uiState =
     MutableStateFlow(
       TrashUiState(
-        rootPath = rootPathString,
-        trashFolderPath = rootPath?.let { TrashManager.trashRoot(it).toString() }.orEmpty(),
+        trashFolderPath = TrashManager.getUnifiedTrashRootOrNull()?.toString().orEmpty(),
       )
     )
   val uiState: StateFlow<TrashUiState> = _uiState.asStateFlow()
@@ -59,25 +52,14 @@ class TrashViewModel(private val rootPathString: String) : ViewModel() {
   }
 
   fun refresh() {
-    val root = rootPath
-    if (root == null) {
-      _uiState.update { it.copy(isLoading = false, runs = emptyList()) }
-      return
-    }
-    val rootCheck = FolderGuard.check(root)
-    if (!rootCheck.allowed) {
+    viewModelScope.launch {
       _uiState.update {
         it.copy(
-          isLoading = false,
-          runs = emptyList(),
-          feedback = TrashFeedback.Message(rootCheck.reason ?: FolderGuard.REASON_ROOT),
+          isLoading = true,
+          trashFolderPath = TrashManager.getUnifiedTrashRootOrNull()?.toString().orEmpty(),
         )
       }
-      return
-    }
-    viewModelScope.launch {
-      _uiState.update { it.copy(isLoading = true) }
-      val runs = TrashManager.loadRuns(root)
+      val runs = TrashManager.loadRuns()
       _uiState.update {
         it.copy(
           runs = runs,
@@ -88,14 +70,6 @@ class TrashViewModel(private val rootPathString: String) : ViewModel() {
   }
 
   fun restoreItem(item: TrashItem) {
-    val root = rootPath ?: return
-    val rootCheck = FolderGuard.check(root)
-    if (!rootCheck.allowed) {
-      _uiState.update {
-        it.copy(feedback = TrashFeedback.Message(rootCheck.reason ?: FolderGuard.REASON_ROOT))
-      }
-      return
-    }
     if (_uiState.value.isBusy) return
     val itemKey = item.trashedFile.toString()
 
@@ -106,8 +80,8 @@ class TrashViewModel(private val rootPathString: String) : ViewModel() {
           itemErrors = it.itemErrors - itemKey,
         )
       }
-      val result = TrashManager.restoreItem(root, item)
-      val refreshedRuns = TrashManager.loadRuns(root)
+      val result = TrashManager.restoreItem(item)
+      val refreshedRuns = TrashManager.loadRuns()
       _uiState.update { state ->
         result.fold(
           onSuccess = {
@@ -131,24 +105,17 @@ class TrashViewModel(private val rootPathString: String) : ViewModel() {
   }
 
   fun restoreAllInRun(run: TrashRun) {
-    val root = rootPath ?: return
-    val rootCheck = FolderGuard.check(root)
-    if (!rootCheck.allowed) {
-      _uiState.update {
-        it.copy(feedback = TrashFeedback.Message(rootCheck.reason ?: FolderGuard.REASON_ROOT))
-      }
-      return
-    }
     if (_uiState.value.isBusy) return
 
     viewModelScope.launch {
       _uiState.update { it.copy(isBusy = true) }
-      val result = TrashManager.restoreRun(root, run)
-      val refreshedRuns = TrashManager.loadRuns(root)
+      val result = TrashManager.restoreRun(run)
+      val refreshedRuns = TrashManager.loadRuns()
       val newErrors = mutableMapOf<String, String>()
-      val itemsByRel = run.items.associateBy { it.originalRelativePath }
-      for ((relPath, reason) in result.failures) {
-        val key = itemsByRel[relPath]?.trashedFile?.toString() ?: relPath
+      val itemsByLabel =
+        run.items.associateBy { it.originalAbsolutePath.ifBlank { it.originalRelativePath } }
+      for ((label, reason) in result.failures) {
+        val key = itemsByLabel[label]?.trashedFile?.toString() ?: label
         newErrors[key] = reason
       }
       _uiState.update { state ->
@@ -180,21 +147,10 @@ class TrashViewModel(private val rootPathString: String) : ViewModel() {
   }
 
   fun confirmEmptyTrash() {
-    val root = rootPath ?: return
-    val rootCheck = FolderGuard.check(root)
-    if (!rootCheck.allowed) {
-      _uiState.update {
-        it.copy(
-          showEmptyConfirmDialog = false,
-          feedback = TrashFeedback.Message(rootCheck.reason ?: FolderGuard.REASON_ROOT),
-        )
-      }
-      return
-    }
     viewModelScope.launch {
       _uiState.update { it.copy(showEmptyConfirmDialog = false, isBusy = true) }
-      TrashManager.emptyTrash(root)
-      val refreshedRuns = TrashManager.loadRuns(root)
+      TrashManager.emptyTrash()
+      val refreshedRuns = TrashManager.loadRuns()
       _uiState.update {
         it.copy(
           runs = refreshedRuns,
@@ -210,8 +166,11 @@ class TrashViewModel(private val rootPathString: String) : ViewModel() {
     _uiState.update { it.copy(feedback = null) }
   }
 
-  class Factory(private val rootPath: String) : ViewModelProvider.Factory {
-    @Suppress("UNCHECKED_CAST")
-    override fun <T : ViewModel> create(modelClass: Class<T>): T = TrashViewModel(rootPath) as T
+  companion object {
+    val Factory: ViewModelProvider.Factory =
+      object : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T = TrashViewModel() as T
+      }
   }
 }

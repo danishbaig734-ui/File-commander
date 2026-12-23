@@ -1,6 +1,7 @@
 package com.example.filecommander.engine.ops
 
 import com.example.filecommander.ai.plan.Validator
+import com.example.filecommander.ai.trash.TrashManager
 import com.example.filecommander.data.ConflictPolicy
 import java.io.IOException
 import java.nio.file.AtomicMoveNotSupportedException
@@ -53,15 +54,21 @@ object OpExecutor {
       val trashManifestEntries =
         mutableMapOf<Path, Pair<TrashManifestHeader, MutableList<TrashManifestEntry>>>()
 
-      // Protect all move destination dirs and trash dirs from empty-folder pruning.
+      // Protect all move destination dirs, storage root, and the unified trash dirs from pruning.
       val protectedDirs = mutableSetOf<Path>()
+      val unifiedTrashRoot = TrashManager.getUnifiedTrashRootOrNull()
+      val storageRoot = TrashManager.getStorageRootOrNull()
+      if (unifiedTrashRoot != null) protectedDirs.add(unifiedTrashRoot)
+      if (storageRoot != null) protectedDirs.add(storageRoot)
       for (op in ops) {
         when (op) {
           is MoveOp -> protectedDirs.add(op.destDir.toAbsolutePath().normalize())
           is TrashOp -> {
             val rootNorm = op.root.toAbsolutePath().normalize()
             protectedDirs.add(rootNorm)
-            protectedDirs.add(rootNorm.resolve(TRASH_DIR_NAME).normalize())
+            if (unifiedTrashRoot != null) {
+              protectedDirs.add(unifiedTrashRoot.resolve(op.runId).normalize())
+            }
           }
           is RenameOp -> Unit
         }
@@ -283,15 +290,29 @@ object OpExecutor {
     sourceCacheRemove: (Path, String) -> Unit,
     manifestMap: MutableMap<Path, Pair<TrashManifestHeader, MutableList<TrashManifestEntry>>>,
   ): SingleOutcome {
-    val rootNorm = op.root.toAbsolutePath().normalize()
-    val runDir = rootNorm.resolve(TRASH_DIR_NAME).resolve(op.runId).normalize()
-    val safeRelative = op.relativePath.replace('\\', '/').trimStart('/')
-    if (safeRelative.isEmpty()) {
-      return SingleOutcome.FAILED("Invalid relative path for trash operation")
+    val storageRoot = TrashManager.getStorageRoot().toAbsolutePath().normalize()
+    val trashRoot = TrashManager.getUnifiedTrashRoot().toAbsolutePath().normalize()
+    val runDir = trashRoot.resolve(op.runId).normalize()
+    if (!runDir.startsWith(trashRoot) || runDir == trashRoot) {
+      return SingleOutcome.FAILED("Invalid trash run id")
     }
 
-    val requestedTarget = runDir.resolve(safeRelative).normalize()
-    if (!requestedTarget.startsWith(runDir)) {
+    val sourceAbs = source.toAbsolutePath().normalize()
+    val originalName = sourceAbs.fileName?.toString().orEmpty()
+    if (originalName.isEmpty()) {
+      return SingleOutcome.FAILED("Invalid source file name for trash operation")
+    }
+
+    val relativeFromStorage = TrashManager.computeRelativeFromStorageRoot(sourceAbs, storageRoot)
+    val trashTargetRel =
+      relativeFromStorage
+        ?.replace('\\', '/')
+        ?.trimStart('/')
+        ?.takeIf { it.isNotEmpty() }
+        ?: originalName
+
+    val requestedTarget = runDir.resolve(trashTargetRel).normalize()
+    if (!requestedTarget.startsWith(runDir) || requestedTarget == runDir) {
       return SingleOutcome.FAILED("Trash target escaped trash run directory")
     }
 
@@ -300,7 +321,7 @@ object OpExecutor {
 
     val sizeBytes =
       try {
-        Files.size(source)
+        Files.size(sourceAbs)
       } catch (_: IOException) {
         0L
       }
@@ -310,25 +331,32 @@ object OpExecutor {
     val finalName = resolveNonConflictingName(requestedName, existingNames, targetDir)
     val finalTarget = targetDir.resolve(finalName).normalize()
 
-    moveWithAtomicFallback(source, finalTarget)
+    moveWithAtomicFallback(sourceAbs, finalTarget)
     existingNames.add(finalName.lowercase(Locale.ROOT))
-    source.parent?.toAbsolutePath()?.normalize()?.let { sourceParent ->
-      source.fileName?.toString()?.lowercase(Locale.ROOT)?.let { srcLower ->
+    sourceAbs.parent?.toAbsolutePath()?.normalize()?.let { sourceParent ->
+      originalName.lowercase(Locale.ROOT).let { srcLower ->
         sourceCacheRemove(sourceParent, srcLower)
       }
     }
 
+    val trashRelativePath = runDir.relativize(finalTarget).toString().replace('\\', '/')
+    val originalRelativePath =
+      relativeFromStorage
+        ?: op.relativePath.replace('\\', '/').trimStart('/').ifEmpty { originalName }
+
     val header =
       TrashManifestHeader(
         runId = op.runId,
-        rootName = rootNorm.fileName?.toString().orEmpty(),
+        rootName = "global",
         createdAt = System.currentTimeMillis(),
       )
     val bucket = manifestMap.getOrPut(runDir) { header to mutableListOf() }
     bucket.second.add(
       TrashManifestEntry(
-        originalRelativePath = safeRelative,
-        name = finalName,
+        originalAbsolutePath = sourceAbs.toString(),
+        originalRelativePath = originalRelativePath,
+        trashRelativePath = trashRelativePath,
+        name = originalName,
         size = sizeBytes,
         trashedAt = System.currentTimeMillis(),
         reason = op.reason,

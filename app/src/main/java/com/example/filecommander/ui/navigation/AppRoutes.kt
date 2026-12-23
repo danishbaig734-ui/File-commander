@@ -20,8 +20,7 @@ object AppRoutes {
   const val ABOUT = "about"
   const val AI_REVIEW = "ai/review"
   const val AI_APPLY = "ai/apply"
-  const val ARG_TRASH_ROOT = "root"
-  const val AI_TRASH = "ai/trash?root={$ARG_TRASH_ROOT}"
+  const val AI_TRASH = "ai/trash"
   const val EDITOR_NEW = "editor"
   const val EDITOR_WITH_ID = "editor/{ruleId}"
   const val ARG_RULE_ID = "ruleId"
@@ -29,9 +28,6 @@ object AppRoutes {
 
   fun editorRoute(ruleId: String? = null): String =
     if (ruleId.isNullOrBlank()) EDITOR_NEW else "editor/$ruleId"
-
-  fun trashRoute(rootPath: String): String =
-    "ai/trash?root=${android.net.Uri.encode(rootPath)}"
 }
 
 /** Top-level destinations rendered in the bottom NavigationBar / NavigationRail. */

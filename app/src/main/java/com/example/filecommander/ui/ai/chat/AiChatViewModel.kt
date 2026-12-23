@@ -13,6 +13,8 @@ import com.example.filecommander.ai.plan.AiPlan
 import com.example.filecommander.ai.plan.AiPlanSession
 import com.example.filecommander.ai.plan.AiPlanSessionHolder
 import com.example.filecommander.ai.plan.Planner
+import com.example.filecommander.ai.trash.TrashManager
+import com.example.filecommander.ai.trash.TrashSummary
 import com.example.filecommander.data.ServiceLocator
 import com.example.filecommander.service.AiApplyState
 import com.example.filecommander.service.AiApplyTracker
@@ -117,6 +119,7 @@ class AiChatViewModel(
   ) -> List<PayloadBuilder.Batch> = PayloadBuilder::buildBatches,
   private val applyStateFlow: StateFlow<AiApplyState> = AiApplyTracker.state,
   private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+  private val loadTrashSummary: suspend () -> TrashSummary = TrashManager::loadSummary,
 ) : ViewModel() {
 
   private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
@@ -136,6 +139,9 @@ class AiChatViewModel(
 
   private val _recursive = MutableStateFlow(false)
   val recursive: StateFlow<Boolean> = _recursive.asStateFlow()
+
+  private val _trashSummary = MutableStateFlow(TrashSummary(fileCount = 0, totalSizeBytes = 0L))
+  val trashSummary: StateFlow<TrashSummary> = _trashSummary.asStateFlow()
 
   private val _events = MutableSharedFlow<AiChatEvent>(extraBufferCapacity = 8)
   val events: SharedFlow<AiChatEvent> = _events.asSharedFlow()
@@ -163,6 +169,19 @@ class AiChatViewModel(
     }
     viewModelScope.launch {
       applyStateFlow.collect { state -> handleApplyState(state) }
+    }
+    refreshTrashSummary()
+  }
+
+  fun refreshTrashSummary() {
+    viewModelScope.launch {
+      val summary =
+        try {
+          loadTrashSummary()
+        } catch (_: Exception) {
+          TrashSummary(fileCount = 0, totalSizeBytes = 0L)
+        }
+      _trashSummary.value = summary
     }
   }
 
@@ -546,6 +565,7 @@ class AiChatViewModel(
             it.copy(status = PlanBubbleStatus.APPLIED, appliedSummary = summaryText)
           }
         }
+        refreshTrashSummary()
       }
       is AiApplyState.Error -> {
         if (state.message == lastHandledApplyError) return

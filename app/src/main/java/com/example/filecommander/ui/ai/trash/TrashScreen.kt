@@ -74,11 +74,9 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TrashScreen(
-  rootPath: String,
   onNavigateBack: () -> Unit,
   modifier: Modifier = Modifier,
-  viewModel: TrashViewModel =
-    viewModel(key = "trash_$rootPath", factory = TrashViewModel.Factory(rootPath)),
+  viewModel: TrashViewModel = viewModel(factory = TrashViewModel.Factory),
 ) {
   val context = LocalContext.current
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -101,11 +99,6 @@ fun TrashScreen(
     }
   }
 
-  val rootLabel =
-    remember(rootPath) {
-      rootPath.trimEnd('/', '\\').substringAfterLast('/').ifBlank { rootPath }
-    }
-
   Scaffold(
     modifier = modifier.fillMaxSize(),
     containerColor = MaterialTheme.colorScheme.background,
@@ -121,15 +114,13 @@ fun TrashScreen(
               maxLines = 1,
               overflow = TextOverflow.Ellipsis,
             )
-            if (rootLabel.isNotBlank()) {
-              Text(
-                text = rootLabel,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
+            Text(
+              text = stringResource(R.string.trash_subtitle),
+              style = MaterialTheme.typography.labelMedium,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
           }
         },
         navigationIcon = {
@@ -433,7 +424,7 @@ private fun TrashEntryRow(
     ) {
       Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(
-          text = item.originalRelativePath,
+          text = item.displayOriginalPath,
           style = MaterialTheme.typography.bodyMedium,
           color = MaterialTheme.colorScheme.onSurface,
           maxLines = 2,

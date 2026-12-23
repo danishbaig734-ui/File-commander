@@ -1,5 +1,7 @@
 package com.example.filecommander.ai
 
+import com.example.filecommander.ai.trash.TrashManager
+import com.example.filecommander.engine.ops.TRASH_DIR_NAME as GLOBAL_TRASH_DIR_NAME
 import java.io.IOException
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
@@ -23,7 +25,7 @@ data class FileEntry(
  * directory. Per-entry read errors are skipped gracefully.
  */
 object FileScan {
-  const val TRASH_DIR_NAME = ".filecommander_trash"
+  const val TRASH_DIR_NAME = GLOBAL_TRASH_DIR_NAME
 
   fun scan(
     root: Path,
@@ -31,6 +33,12 @@ object FileScan {
     onProgress: (Int) -> Unit = {},
   ): List<FileEntry> {
     if (!safeIsDirectory(root) || safeIsSymbolicLink(root)) {
+      return emptyList()
+    }
+
+    val normalizedRoot = root.toAbsolutePath().normalize()
+    val unifiedTrashRoot = TrashManager.getUnifiedTrashRootOrNull()
+    if (isInsideUnifiedTrash(normalizedRoot, unifiedTrashRoot)) {
       return emptyList()
     }
 
@@ -52,7 +60,10 @@ object FileScan {
             }
             val name = dir.fileName?.toString().orEmpty()
             return if (
-              shouldSkipName(name) || attrs.isSymbolicLink || safeIsSymbolicLink(dir)
+              isInsideUnifiedTrash(dir, unifiedTrashRoot) ||
+                shouldSkipName(name) ||
+                attrs.isSymbolicLink ||
+                safeIsSymbolicLink(dir)
             ) {
               FileVisitResult.SKIP_SUBTREE
             } else {
@@ -66,7 +77,12 @@ object FileScan {
           ): FileVisitResult {
             try {
               val name = file.fileName?.toString().orEmpty()
-              if (shouldSkipName(name) || attrs.isSymbolicLink || safeIsSymbolicLink(file)) {
+              if (
+                isInsideUnifiedTrash(file, unifiedTrashRoot) ||
+                  shouldSkipName(name) ||
+                  attrs.isSymbolicLink ||
+                  safeIsSymbolicLink(file)
+              ) {
                 return FileVisitResult.CONTINUE
               }
               if (!attrs.isRegularFile) {
@@ -111,6 +127,12 @@ object FileScan {
 
   internal fun shouldSkipName(name: String): Boolean =
     name.startsWith(".") || name == TRASH_DIR_NAME
+
+  internal fun isInsideUnifiedTrash(path: Path, unifiedTrashRoot: Path?): Boolean {
+    if (unifiedTrashRoot == null) return false
+    return runCatching { path.toAbsolutePath().normalize().startsWith(unifiedTrashRoot) }
+      .getOrDefault(false)
+  }
 
   private fun safeIsDirectory(path: Path): Boolean =
     try {

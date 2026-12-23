@@ -359,12 +359,13 @@
 
     <!-- Trash Screen -->
     <string name="trash_title">Trash</string>
+    <string name="trash_subtitle">Global trash</string>
     <string name="trash_summary_banner">Trash: %1$d files, %2$s</string>
     <string name="trash_summary_single">Trash: 1 file, %1$s</string>
     <string name="trash_choose_folder_first">Choose a folder first to view its Trash.</string>
     <string name="trash_empty_state_title">Trash is empty</string>
     <string name="trash_empty_state_body">Files moved to trash by AI Organize will appear here for recovery.</string>
-    <string name="trash_hidden_path_label">Hidden trash folder</string>
+    <string name="trash_hidden_path_label">Unified trash folder</string>
     <string name="cd_copy_trash_path">Copy trash folder path</string>
     <string name="trash_path_copied">Trash path copied</string>
     <string name="trash_run_meta">%1$d files • %2$s</string>

@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.Build
 import android.os.Environment
 import android.os.storage.StorageManager
+import com.example.filecommander.ai.trash.TrashManager
+import com.example.filecommander.engine.ops.TRASH_DIR_NAME
 import java.io.File
 import java.nio.file.Path
 import java.nio.file.Paths
@@ -21,12 +23,17 @@ object FolderGuard {
     "Android restricts access to Android/data and Android/obb."
   const val REASON_ANDROID_RESTRICTED_PICKER =
     "Android blocks access to Android/data and Android/obb."
+  const val REASON_TRASH_FOLDER =
+    "Cannot select the Trash folder as a working folder."
+  const val REASON_TRASH_FOLDER_PICKER =
+    "Trash folder cannot be selected as a working folder."
 
   data class CheckResult(
     val allowed: Boolean,
     val reason: String? = null,
     val isRootViolation: Boolean = false,
     val isAndroidRestricted: Boolean = false,
+    val isTrashFolder: Boolean = false,
   )
 
   @Volatile private var registeredRoots: Set<Path> = emptySet()
@@ -129,6 +136,21 @@ object FolderGuard {
       }
     }
 
+    // d) Unified trash folder or any storageRoot/.filecommander_trash (and anything inside it)
+    val unifiedTrashRoot = TrashManager.getUnifiedTrashRootOrNull()
+    val storageTrashRoots = storageRoots.map { normalize(it).resolve(TRASH_DIR_NAME).normalize() }
+    val matchesTrash =
+      (unifiedTrashRoot != null && normalized.startsWith(unifiedTrashRoot)) ||
+        storageTrashRoots.any { trashRoot -> normalized.startsWith(trashRoot) } ||
+        segments.any { it.equals(TRASH_DIR_NAME, ignoreCase = true) }
+    if (matchesTrash) {
+      return CheckResult(
+        allowed = false,
+        reason = REASON_TRASH_FOLDER,
+        isTrashFolder = true,
+      )
+    }
+
     return CheckResult(allowed = true)
   }
 
@@ -136,6 +158,7 @@ object FolderGuard {
   fun pickerWarningFor(result: CheckResult): String? =
     when {
       result.allowed -> null
+      result.isTrashFolder -> REASON_TRASH_FOLDER_PICKER
       result.isAndroidRestricted -> REASON_ANDROID_RESTRICTED_PICKER
       result.isRootViolation -> REASON_ROOT_PICKER
       else -> result.reason

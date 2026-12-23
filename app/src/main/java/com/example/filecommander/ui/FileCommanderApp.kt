@@ -40,7 +40,6 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import com.example.filecommander.data.ServiceLocator
 import com.example.filecommander.permissions.PermissionState
 import com.example.filecommander.ui.about.AboutScreen
 import com.example.filecommander.ui.ai.AiSettingsScreen
@@ -218,9 +217,7 @@ fun FileCommanderApp(
             val savedState = backStackEntry.savedStateHandle
             AiChatScreen(
               onOpenSettings = { navController.navigate(AppRoutes.AI_SETTINGS) },
-              onOpenTrash = { rootPath ->
-                navController.navigate(AppRoutes.trashRoute(rootPath))
-              },
+              onOpenTrash = { navController.navigate(AppRoutes.AI_TRASH) },
               onNavigateToReview = {
                 savedState["ai_review_open"] = true
                 savedState["ai_apply_confirmed"] = false
@@ -259,32 +256,14 @@ fun FileCommanderApp(
                 navController.popBackStack(AppRoutes.AI, inclusive = false)
               },
               onOpenTrash = {
-                val rootPath =
-                  ServiceLocator.aiPlanSessionHolder.current.value?.plan?.root?.toAbsolutePath()?.toString()
-                if (!rootPath.isNullOrBlank()) {
-                  navController.navigate(AppRoutes.trashRoute(rootPath)) {
-                    popUpTo(AppRoutes.AI_APPLY) { inclusive = true }
-                  }
-                } else {
-                  navController.popBackStack(AppRoutes.AI, inclusive = false)
+                navController.navigate(AppRoutes.AI_TRASH) {
+                  popUpTo(AppRoutes.AI_APPLY) { inclusive = true }
                 }
               },
             )
           }
-          composable(
-            route = AppRoutes.AI_TRASH,
-            arguments =
-              listOf(
-                navArgument(AppRoutes.ARG_TRASH_ROOT) {
-                  type = NavType.StringType
-                  defaultValue = ""
-                }
-              ),
-          ) { backStackEntry ->
-            val rootArg = backStackEntry.arguments?.getString(AppRoutes.ARG_TRASH_ROOT).orEmpty()
-            val decodedRoot = android.net.Uri.decode(rootArg)
+          composable(AppRoutes.AI_TRASH) {
             TrashScreen(
-              rootPath = decodedRoot,
               onNavigateBack = { navController.popBackStack() },
             )
           }

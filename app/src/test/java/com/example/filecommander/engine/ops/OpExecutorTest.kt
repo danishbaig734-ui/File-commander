@@ -1,13 +1,16 @@
 package com.example.filecommander.engine.ops
 
+import com.example.filecommander.ai.trash.TrashManager
 import com.example.filecommander.data.ConflictPolicy
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -15,6 +18,20 @@ import org.junit.rules.TemporaryFolder
 class OpExecutorTest {
 
   @get:Rule val tempFolder = TemporaryFolder()
+  private lateinit var storageRoot: Path
+  private lateinit var unifiedTrash: Path
+
+  @Before
+  fun setUp() {
+    storageRoot = tempFolder.newFolder("StorageRoot").toPath().toAbsolutePath().normalize()
+    unifiedTrash = storageRoot.resolve(TRASH_DIR_NAME).normalize()
+    TrashManager.setRootsForTest(storageRoot = storageRoot, trashRoot = unifiedTrash)
+  }
+
+  @After
+  fun tearDown() {
+    TrashManager.setRootsForTest(storageRoot = null, trashRoot = null)
+  }
 
   private fun createFile(base: Path, relative: String, content: String = "data"): Path {
     val file = base.resolve(relative)
@@ -98,9 +115,10 @@ class OpExecutorTest {
   }
 
   @Test
-  fun `trash preserves relative paths, writes manifest json, and prunes empty parents up to root`() =
+  fun `trash preserves relative paths from storage root, writes full manifest json, and prunes empty parents up to root`() =
     runTest {
-      val root = tempFolder.newFolder("TrashRoot").toPath()
+      val root = storageRoot.resolve("TrashSource")
+      Files.createDirectories(root)
       val runId = "run-abc"
       val file1 = createFile(root, "deep/old/junk.tmp", "12345")
       val file2 = createFile(root, "dup.apk", "abcdef")
@@ -118,24 +136,63 @@ class OpExecutorTest {
       assertEquals(2, summary.foldersDeleted) // deep/old and deep pruned
       assertTrue(Files.exists(root))
       assertFalse(Files.exists(root.resolve("deep")))
+      assertFalse(Files.exists(root.resolve(TRASH_DIR_NAME)))
 
-      val runDir = root.resolve(TRASH_DIR_NAME).resolve(runId)
-      assertEquals("12345", String(Files.readAllBytes(runDir.resolve("deep/old/junk.tmp"))))
-      assertEquals("abcdef", String(Files.readAllBytes(runDir.resolve("dup.apk"))))
+      val runDir = unifiedTrash.resolve(runId)
+      assertEquals("12345", String(Files.readAllBytes(runDir.resolve("TrashSource/deep/old/junk.tmp"))))
+      assertEquals("abcdef", String(Files.readAllBytes(runDir.resolve("TrashSource/dup.apk"))))
 
       val manifestText = String(Files.readAllBytes(runDir.resolve("manifest.json")))
       val manifest = Json.decodeFromString(TrashManifest.serializer(), manifestText)
       assertEquals(runId, manifest.runId)
       assertEquals(2, manifest.entries.size)
-      assertEquals("deep/old/junk.tmp", manifest.entries[0].originalRelativePath)
+      assertEquals(file1.toAbsolutePath().normalize().toString(), manifest.entries[0].originalAbsolutePath)
+      assertEquals("TrashSource/deep/old/junk.tmp", manifest.entries[0].originalRelativePath)
+      assertEquals("TrashSource/deep/old/junk.tmp", manifest.entries[0].trashRelativePath)
+      assertEquals("junk.tmp", manifest.entries[0].name)
       assertEquals(5L, manifest.entries[0].size)
       assertEquals("Temp file", manifest.entries[0].reason)
-      assertEquals("dup.apk", manifest.entries[1].originalRelativePath)
+      assertEquals("TrashSource/dup.apk", manifest.entries[1].originalRelativePath)
+    }
+
+  @Test
+  fun `trash falls back to fileName outside storage root and resolves same-run conflict rename`() =
+    runTest {
+      val extA = tempFolder.newFolder("ExternalA").toPath()
+      val extB = tempFolder.newFolder("ExternalB").toPath()
+      val f1 = createFile(extA, "same.txt", "first")
+      val f2 = createFile(extB, "same.txt", "second")
+      val runId = "run-conflict"
+
+      val summary =
+        OpExecutor.execute(
+          ops =
+            listOf(
+              TrashOp(f1, extA, runId, "same.txt", "Dup A"),
+              TrashOp(f2, extB, runId, "same.txt", "Dup B"),
+            )
+        )
+
+      assertEquals(2, summary.trashed)
+      val runDir = unifiedTrash.resolve(runId)
+      assertEquals("first", String(Files.readAllBytes(runDir.resolve("same.txt"))))
+      assertEquals("second", String(Files.readAllBytes(runDir.resolve("same (1).txt"))))
+
+      val manifest =
+        Json.decodeFromString(
+          TrashManifest.serializer(),
+          String(Files.readAllBytes(runDir.resolve("manifest.json"))),
+        )
+      assertEquals("same.txt", manifest.entries[0].trashRelativePath)
+      assertEquals("same (1).txt", manifest.entries[1].trashRelativePath)
+      assertEquals(f1.toAbsolutePath().normalize().toString(), manifest.entries[0].originalAbsolutePath)
+      assertEquals(f2.toAbsolutePath().normalize().toString(), manifest.entries[1].originalAbsolutePath)
     }
 
   @Test
   fun `cancel midway leaves processed files in place and still writes manifest json`() = runTest {
-    val root = tempFolder.newFolder("CancelTrash").toPath()
+    val root = storageRoot.resolve("CancelTrash")
+    Files.createDirectories(root)
     val runId = "run-cancel"
     val f1 = createFile(root, "f1.tmp", "one")
     val f2 = createFile(root, "f2.tmp", "two")
@@ -160,11 +217,11 @@ class OpExecutorTest {
     assertTrue(Files.exists(f2))
     assertTrue(Files.exists(f3))
 
-    val manifestFile = root.resolve(TRASH_DIR_NAME).resolve(runId).resolve("manifest.json")
+    val manifestFile = unifiedTrash.resolve(runId).resolve("manifest.json")
     assertTrue(Files.exists(manifestFile))
     val manifest = Json.decodeFromString(TrashManifest.serializer(), String(Files.readAllBytes(manifestFile)))
     assertEquals(1, manifest.entries.size)
-    assertEquals("f1.tmp", manifest.entries[0].originalRelativePath)
+    assertEquals("CancelTrash/f1.tmp", manifest.entries[0].originalRelativePath)
   }
 
   @Test

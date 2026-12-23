@@ -46,7 +46,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -58,7 +57,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,10 +78,10 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
+import com.example.filecommander.ai.trash.TrashManager
 import com.example.filecommander.ui.ai.AiSettingsActionIcon
 import com.example.filecommander.ui.common.FolderPickerDialog
 import java.io.File
-import kotlinx.coroutines.launch
 
 /**
  * Chat-style AI Organize screen with a subtle animated idle gradient that switches cleanly to a
@@ -93,7 +91,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun AiChatScreen(
   onOpenSettings: () -> Unit,
-  onOpenTrash: (String) -> Unit,
+  onOpenTrash: () -> Unit,
   onNavigateToReview: () -> Unit,
   consumeReviewOutcome: () -> Boolean? = { null },
   modifier: Modifier = Modifier,
@@ -105,6 +103,7 @@ fun AiChatScreen(
   val isApplying by viewModel.isApplying.collectAsStateWithLifecycle()
   val selectedFolder by viewModel.selectedFolder.collectAsStateWithLifecycle()
   val recursive by viewModel.recursive.collectAsStateWithLifecycle()
+  val trashSummary by viewModel.trashSummary.collectAsStateWithLifecycle()
   val lifecycleOwner = LocalLifecycleOwner.current
 
   val isIdle = input.isEmpty()
@@ -128,14 +127,13 @@ fun AiChatScreen(
 
   var showFolderPicker by remember { mutableStateOf(false) }
   val snackbarHostState = remember { SnackbarHostState() }
-  val scope = rememberCoroutineScope()
   val listState = rememberLazyListState()
-  val chooseFolderFirst = stringResource(R.string.trash_choose_folder_first)
-  val chooseFolderLabel = stringResource(R.string.ai_chat_choose_folder)
 
   DisposableEffect(lifecycleOwner, viewModel, consumeReviewOutcome) {
+    viewModel.refreshTrashSummary()
     val observer = LifecycleEventObserver { _, event ->
       if (event == Lifecycle.Event.ON_RESUME) {
+        viewModel.refreshTrashSummary()
         when (consumeReviewOutcome()) {
           true -> viewModel.markApplyConfirmed()
           false -> viewModel.onReviewDismissedWithoutApply()
@@ -171,23 +169,7 @@ fun AiChatScreen(
     }
   }
 
-  val handleOpenTrash: () -> Unit = {
-    val folder = selectedFolder
-    if (!folder.isNullOrBlank()) {
-      onOpenTrash(folder)
-    } else {
-      scope.launch {
-        val result =
-          snackbarHostState.showSnackbar(
-            message = chooseFolderFirst,
-            actionLabel = chooseFolderLabel,
-          )
-        if (result == SnackbarResult.ActionPerformed) {
-          showFolderPicker = true
-        }
-      }
-    }
-  }
+  val handleOpenTrash: () -> Unit = onOpenTrash
 
   Box(
     modifier =
@@ -246,6 +228,53 @@ fun AiChatScreen(
             onChooseFolder = { showFolderPicker = true },
             onRecursiveChanged = viewModel::onRecursiveChanged,
           )
+
+          if (trashSummary.fileCount > 0) {
+            val sizeText =
+              remember(trashSummary.totalSizeBytes) {
+                TrashManager.formatBytes(trashSummary.totalSizeBytes)
+              }
+            val summaryText =
+              if (trashSummary.fileCount == 1) {
+                stringResource(R.string.trash_summary_single, sizeText)
+              } else {
+                stringResource(R.string.trash_summary_banner, trashSummary.fileCount, sizeText)
+              }
+            Surface(
+              onClick = handleOpenTrash,
+              shape = RoundedCornerShape(12.dp),
+              color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
+              modifier =
+                Modifier.fillMaxWidth()
+                  .padding(horizontal = 16.dp, vertical = 4.dp)
+                  .heightIn(min = 48.dp)
+                  .testTag("ai_trash_summary_banner"),
+            ) {
+              Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Outlined.DeleteOutline,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.error,
+                  modifier = Modifier.size(18.dp),
+                )
+                Text(
+                  text = summaryText,
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onErrorContainer,
+                  modifier = Modifier.weight(1f),
+                )
+                Text(
+                  text = stringResource(R.string.apply_open_trash),
+                  style = MaterialTheme.typography.labelMedium,
+                  color = MaterialTheme.colorScheme.error,
+                )
+              }
+            }
+          }
         }
       },
     ) { innerPadding ->

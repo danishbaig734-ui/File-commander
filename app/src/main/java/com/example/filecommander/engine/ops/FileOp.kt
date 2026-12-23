@@ -61,7 +61,9 @@ data class OpSummary(
 
 @Serializable
 data class TrashManifestEntry(
+  val originalAbsolutePath: String = "",
   val originalRelativePath: String,
+  val trashRelativePath: String = "",
   val name: String,
   val size: Long,
   val trashedAt: Long,

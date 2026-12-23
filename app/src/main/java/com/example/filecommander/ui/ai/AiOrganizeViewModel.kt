@@ -81,7 +81,6 @@ class AiOrganizeViewModel(
     viewModelScope.launch {
       aiUiPreferences.lastFolder.collect { folder ->
         _uiState.update { it.copy(selectedFolder = folder) }
-        loadTrashSummary(folder)
       }
     }
     viewModelScope.launch {
@@ -94,21 +93,14 @@ class AiOrganizeViewModel(
         _uiState.update { it.copy(hasApiKey = !key.isNullOrBlank()) }
       }
     }
+    refreshTrashSummary()
   }
 
   fun refreshTrashSummary() {
-    loadTrashSummary(_uiState.value.selectedFolder)
-  }
-
-  private fun loadTrashSummary(folderPath: String?) {
-    if (folderPath.isNullOrBlank()) {
-      _uiState.update { it.copy(trashSummary = TrashSummary(0, 0L)) }
-      return
-    }
     viewModelScope.launch {
       val summary =
         try {
-          TrashManager.loadSummary(Paths.get(folderPath))
+          TrashManager.loadSummary()
         } catch (_: Exception) {
           TrashSummary(0, 0L)
         }
