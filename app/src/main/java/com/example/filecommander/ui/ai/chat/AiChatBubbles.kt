@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Refresh
@@ -34,12 +35,17 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.filecommander.ui.theme.DarkSuccess
+import com.example.filecommander.ui.theme.DarkSuccessContainer
+import com.example.filecommander.ui.theme.LightSuccess
+import com.example.filecommander.ui.theme.LightSuccessContainer
 
 private val UserBubbleShape =
   RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 6.dp)
@@ -91,6 +97,7 @@ internal fun AiEmptyHero(modifier: Modifier = Modifier) {
 @Composable
 internal fun ChatMessageItem(
   message: ChatMessage,
+  isReviewEnabled: Boolean,
   onReviewPlan: (String) -> Unit,
   onDiscard: (String) -> Unit,
   onRetry: (String) -> Unit,
@@ -103,6 +110,7 @@ internal fun ChatMessageItem(
     is ChatMessage.AiPlan ->
       AiPlanBubble(
         message = message,
+        reviewEnabled = isReviewEnabled,
         onReview = { onReviewPlan(message.id) },
         onDiscard = { onDiscard(message.id) },
         modifier = modifier,
@@ -181,6 +189,7 @@ private fun AiProgressBubble(
 @Composable
 private fun AiPlanBubble(
   message: ChatMessage.AiPlan,
+  reviewEnabled: Boolean,
   onReview: () -> Unit,
   onDiscard: () -> Unit,
   modifier: Modifier = Modifier,
@@ -247,26 +256,104 @@ private fun AiPlanBubble(
           )
         }
 
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          Button(
-            onClick = onReview,
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-            modifier = Modifier.heightIn(min = 48.dp).testTag("chat_plan_review_button"),
-          ) {
-            Text(text = stringResource(R.string.ai_chat_review_apply))
+        when (message.status) {
+          PlanBubbleStatus.PENDING -> {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Button(
+                onClick = onReview,
+                enabled = reviewEnabled,
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                modifier = Modifier.heightIn(min = 48.dp).testTag("chat_plan_review_button"),
+              ) {
+                Text(text = stringResource(R.string.ai_chat_review_apply))
+              }
+              TextButton(
+                onClick = onDiscard,
+                modifier = Modifier.heightIn(min = 48.dp).testTag("chat_plan_discard_button"),
+              ) {
+                Text(text = stringResource(R.string.ai_chat_discard))
+              }
+            }
           }
-          TextButton(
-            onClick = onDiscard,
-            modifier = Modifier.heightIn(min = 48.dp).testTag("chat_plan_discard_button"),
-          ) {
-            Text(text = stringResource(R.string.ai_chat_discard))
+          PlanBubbleStatus.APPLYING -> {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(10.dp),
+              modifier = Modifier.padding(top = 4.dp).testTag("chat_plan_applying_status"),
+            ) {
+              CircularProgressIndicator(
+                modifier = Modifier.size(16.dp),
+                strokeWidth = 2.dp,
+                color = MaterialTheme.colorScheme.primary,
+              )
+              Text(
+                text = stringResource(R.string.ai_chat_applying_plan),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+          }
+          PlanBubbleStatus.APPLIED -> {
+            PlanAppliedStatusChip(summary = message.appliedSummary)
           }
         }
       }
+    }
+  }
+}
+
+@Composable
+private fun PlanAppliedStatusChip(
+  summary: String?,
+  modifier: Modifier = Modifier,
+) {
+  val isFailure = summary?.startsWith("Failed:", ignoreCase = true) == true
+  val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+  val containerColor =
+    when {
+      isFailure -> MaterialTheme.colorScheme.errorContainer
+      isDark -> DarkSuccessContainer
+      else -> LightSuccessContainer
+    }
+  val contentColor =
+    when {
+      isFailure -> MaterialTheme.colorScheme.onErrorContainer
+      isDark -> DarkSuccess
+      else -> LightSuccess
+    }
+  val label =
+    when {
+      isFailure && !summary.isNullOrBlank() -> summary
+      !summary.isNullOrBlank() -> stringResource(R.string.ai_chat_applied_with_summary, summary)
+      else -> stringResource(R.string.ai_chat_applied)
+    }
+
+  Surface(
+    shape = RoundedCornerShape(12.dp),
+    color = containerColor,
+    contentColor = contentColor,
+    modifier = modifier.padding(top = 4.dp).testTag("chat_plan_applied_status"),
+  ) {
+    Row(
+      modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Icon(
+        imageVector = if (isFailure) Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircle,
+        contentDescription = null,
+        tint = contentColor,
+        modifier = Modifier.size(18.dp),
+      )
+      Text(
+        text = label,
+        style = MaterialTheme.typography.labelLarge,
+        color = contentColor,
+      )
     }
   }
 }

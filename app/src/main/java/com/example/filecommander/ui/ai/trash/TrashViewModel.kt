@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.filecommander.ai.trash.TrashItem
 import com.example.filecommander.ai.trash.TrashManager
 import com.example.filecommander.ai.trash.TrashRun
+import com.example.filecommander.ui.common.FolderGuard
 import java.nio.file.Path
 import java.nio.file.Paths
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -63,6 +64,17 @@ class TrashViewModel(private val rootPathString: String) : ViewModel() {
       _uiState.update { it.copy(isLoading = false, runs = emptyList()) }
       return
     }
+    val rootCheck = FolderGuard.check(root)
+    if (!rootCheck.allowed) {
+      _uiState.update {
+        it.copy(
+          isLoading = false,
+          runs = emptyList(),
+          feedback = TrashFeedback.Message(rootCheck.reason ?: FolderGuard.REASON_ROOT),
+        )
+      }
+      return
+    }
     viewModelScope.launch {
       _uiState.update { it.copy(isLoading = true) }
       val runs = TrashManager.loadRuns(root)
@@ -77,6 +89,13 @@ class TrashViewModel(private val rootPathString: String) : ViewModel() {
 
   fun restoreItem(item: TrashItem) {
     val root = rootPath ?: return
+    val rootCheck = FolderGuard.check(root)
+    if (!rootCheck.allowed) {
+      _uiState.update {
+        it.copy(feedback = TrashFeedback.Message(rootCheck.reason ?: FolderGuard.REASON_ROOT))
+      }
+      return
+    }
     if (_uiState.value.isBusy) return
     val itemKey = item.trashedFile.toString()
 
@@ -113,6 +132,13 @@ class TrashViewModel(private val rootPathString: String) : ViewModel() {
 
   fun restoreAllInRun(run: TrashRun) {
     val root = rootPath ?: return
+    val rootCheck = FolderGuard.check(root)
+    if (!rootCheck.allowed) {
+      _uiState.update {
+        it.copy(feedback = TrashFeedback.Message(rootCheck.reason ?: FolderGuard.REASON_ROOT))
+      }
+      return
+    }
     if (_uiState.value.isBusy) return
 
     viewModelScope.launch {
@@ -155,6 +181,16 @@ class TrashViewModel(private val rootPathString: String) : ViewModel() {
 
   fun confirmEmptyTrash() {
     val root = rootPath ?: return
+    val rootCheck = FolderGuard.check(root)
+    if (!rootCheck.allowed) {
+      _uiState.update {
+        it.copy(
+          showEmptyConfirmDialog = false,
+          feedback = TrashFeedback.Message(rootCheck.reason ?: FolderGuard.REASON_ROOT),
+        )
+      }
+      return
+    }
     viewModelScope.launch {
       _uiState.update { it.copy(showEmptyConfirmDialog = false, isBusy = true) }
       TrashManager.emptyTrash(root)

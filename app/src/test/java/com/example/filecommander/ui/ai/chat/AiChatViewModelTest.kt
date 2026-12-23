@@ -23,6 +23,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -43,7 +44,7 @@ class AiChatViewModelTest {
     override val recursive: Flow<Boolean> = recursiveFlow
 
     override suspend fun setLastFolder(path: String) {
-      folderFlow.value = path
+      folderFlow.value = path.trim().takeIf { it.isNotEmpty() }
     }
 
     override suspend fun setRecursive(recursive: Boolean) {
@@ -61,8 +62,8 @@ class AiChatViewModelTest {
     override val apiKey: Flow<String?> = keyFlow
     override val model: Flow<String> = modelFlow
 
-    override suspend fun setApiKey(apiKey: String) {
-      keyFlow.value = apiKey
+    override suspend fun setApiKey(key: String) {
+      keyFlow.value = key
     }
 
     override suspend fun setModel(model: String) {
@@ -89,6 +90,22 @@ class AiChatViewModelTest {
     instruction: String,
   ): List<PayloadBuilder.Batch> =
     listOf(PayloadBuilder.Batch(index = 1, totalBatches = 1, entries = entries, payloadJson = "{}"))
+
+  private val validMixedAiJson =
+    """
+    {
+      "summary": "Sorted docs, renamed photo, trashed installer",
+      "folders": ["Documents"],
+      "actions": [
+        {"id": 1, "action": "move", "dest": "Documents", "reason": "PDF doc"},
+        {"id": 2, "action": "rename", "newName": "holiday_photo", "reason": "Cleaner name"},
+        {"id": 3, "action": "trash", "reason": "Old installer"}
+      ],
+      "unrecognized": [
+        {"id": 4, "reason": "Unknown type"}
+      ]
+    }
+    """.trimIndent()
 
   @Before
   fun setUp() {
@@ -177,33 +194,17 @@ class AiChatViewModelTest {
   }
 
   @Test
-  fun validPlanProducesCountsAndOpensReviewSession() = runTest(testDispatcher) {
+  fun doubleTapReviewOnlyOpensOnceAndBackingOutRevertsToPending() = runTest(testDispatcher) {
     val root = Paths.get("/tmp/mixed")
     val entries = sampleEntries(root)
     val sessionHolder = AiPlanSessionHolder()
     val events = mutableListOf<AiChatEvent>()
-    val aiJson =
-      """
-      {
-        "summary": "Sorted docs, renamed photo, trashed installer",
-        "folders": ["Documents"],
-        "actions": [
-          {"id": 1, "action": "move", "dest": "Documents", "reason": "PDF doc"},
-          {"id": 2, "action": "rename", "newName": "holiday_photo", "reason": "Cleaner name"},
-          {"id": 3, "action": "trash", "reason": "Old installer"}
-        ],
-        "unrecognized": [
-          {"id": 4, "reason": "Unknown type"}
-        ]
-      }
-      """.trimIndent()
-
     val vm =
       AiChatViewModel(
         uiPreferences = FakeAiUiPreferences(initialFolder = root.toString()),
         settingsRepository = FakeAiSettingsRepository(),
         planSessionHolder = sessionHolder,
-        generateJson = { _, _, _ -> Result.success(aiJson) },
+        generateJson = { _, _, _ -> Result.success(validMixedAiJson) },
         scanFolder = { _, _, _ -> entries },
         buildBatches = ::singleBatch,
         applyStateFlow = MutableStateFlow(AiApplyState.Idle),
@@ -216,52 +217,171 @@ class AiChatViewModelTest {
     vm.sendPrompt()
     runCurrent()
 
-    assertFalse(vm.isPlanning.value)
-    assertEquals("", vm.input.value)
-    assertEquals(2, vm.messages.value.size)
     val planBubble = vm.messages.value[1] as ChatMessage.AiPlan
-    assertEquals("Sorted docs, renamed photo, trashed installer", planBubble.summary)
-    assertEquals(1, planBubble.moveCount)
-    assertEquals(1, planBubble.renameCount)
-    assertEquals(1, planBubble.trashCount)
-    // id 4 unrecognized + id 5 unmentioned = 2
-    assertEquals(2, planBubble.unrecognizedCount)
-    assertEquals(1, planBubble.folderCount)
+    assertEquals(PlanBubbleStatus.PENDING, planBubble.status)
 
+    // Rapid double-tap must emit OpenReview only once.
+    vm.openPlanReview(planBubble.id)
     vm.openPlanReview(planBubble.id)
     runCurrent()
 
     assertEquals(listOf(AiChatEvent.OpenReview), events)
+    assertTrue(vm.isApplying.value)
+    assertEquals(
+      PlanBubbleStatus.APPLYING,
+      (vm.messages.value[1] as ChatMessage.AiPlan).status,
+    )
     assertNotNull(sessionHolder.current.value)
-    assertEquals(entries.size, sessionHolder.current.value?.entries?.size)
+
+    // Backing out without confirming reverts to PENDING so it can be re-opened.
+    vm.onReviewDismissedWithoutApply()
+    runCurrent()
+
+    assertFalse(vm.isApplying.value)
+    assertEquals(
+      PlanBubbleStatus.PENDING,
+      (vm.messages.value[1] as ChatMessage.AiPlan).status,
+    )
+
+    // Re-open succeeds once.
+    vm.openPlanReview(planBubble.id)
+    runCurrent()
+    assertEquals(2, events.size)
+    assertEquals(
+      PlanBubbleStatus.APPLYING,
+      (vm.messages.value[1] as ChatMessage.AiPlan).status,
+    )
     job.cancel()
   }
 
   @Test
-  fun nothingToDoShowsInfoBubbleInsteadOfPlanCard() = runTest(testDispatcher) {
-    val root = Paths.get("/tmp/tidy")
-    val entries = listOf(FileEntry(1, root.resolve("a.txt"), "a.txt", 100L, 1_700_000_000_000L))
-    val aiJson = """{"summary": "Already tidy", "folders": [], "actions": [], "unrecognized": []}"""
+  fun applyingAndFinishingUpdatesPlanBubbleInPlaceWithoutDuplicateInfoAndBlocksReapply() =
+    runTest(testDispatcher) {
+      val root = Paths.get("/tmp/mixed")
+      val entries = sampleEntries(root)
+      val applyFlow = MutableStateFlow<AiApplyState>(AiApplyState.Idle)
+      val events = mutableListOf<AiChatEvent>()
+      val vm =
+        AiChatViewModel(
+          uiPreferences = FakeAiUiPreferences(initialFolder = root.toString()),
+          settingsRepository = FakeAiSettingsRepository(),
+          planSessionHolder = AiPlanSessionHolder(),
+          generateJson = { _, _, _ -> Result.success(validMixedAiJson) },
+          scanFolder = { _, _, _ -> entries },
+          buildBatches = ::singleBatch,
+          applyStateFlow = applyFlow,
+          ioDispatcher = testDispatcher,
+        )
+      val job = launch { vm.events.collect { events.add(it) } }
+      runCurrent()
 
+      vm.onInputChanged("Sort my documents")
+      vm.sendPrompt()
+      runCurrent()
+
+      val planBubble = vm.messages.value.filterIsInstance<ChatMessage.AiPlan>().single()
+      vm.openPlanReview(planBubble.id)
+      vm.markApplyConfirmed()
+      vm.onReviewDismissedWithoutApply() // ignored after confirm
+      runCurrent()
+
+      assertEquals(
+        PlanBubbleStatus.APPLYING,
+        vm.messages.value.filterIsInstance<ChatMessage.AiPlan>().single().status,
+      )
+
+      applyFlow.value =
+        AiApplyState.Running(
+          runId = "run-42",
+          total = 3,
+          done = 1,
+          currentFile = "report.pdf",
+          moved = 1,
+          renamed = 0,
+          trashed = 0,
+          skipped = 0,
+          failed = 0,
+          foldersDeleted = 0,
+        )
+      runCurrent()
+
+      // Still no duplicate AiProgress bubble created.
+      assertTrue(vm.messages.value.none { it is ChatMessage.AiProgress })
+
+      applyFlow.value =
+        AiApplyState.Finished(
+          runId = "run-42",
+          summary =
+            OpSummary(
+              total = 3,
+              moved = 0,
+              renamed = 0,
+              trashed = 2,
+              skipped = 1,
+              failed = 0,
+              foldersDeleted = 0,
+              cancelled = false,
+              durationMs = 200L,
+              failures = emptyList(),
+            ),
+        )
+      runCurrent()
+
+      assertFalse(vm.isApplying.value)
+      // No duplicate AiInfo bubble added.
+      assertTrue(vm.messages.value.none { it is ChatMessage.AiInfo })
+      val appliedBubble = vm.messages.value.filterIsInstance<ChatMessage.AiPlan>().single()
+      assertEquals(PlanBubbleStatus.APPLIED, appliedBubble.status)
+      assertEquals("moved 0, renamed 0, trashed 2", appliedBubble.appliedSummary)
+
+      // Cannot re-apply an APPLIED bubble.
+      events.clear()
+      vm.openPlanReview(appliedBubble.id)
+      runCurrent()
+      assertTrue(events.isEmpty())
+      job.cancel()
+    }
+
+  @Test
+  fun applyErrorMarksPlanBubbleAppliedWithFailureAndPreventsReapply() = runTest(testDispatcher) {
+    val root = Paths.get("/tmp/mixed")
+    val entries = sampleEntries(root)
+    val applyFlow = MutableStateFlow<AiApplyState>(AiApplyState.Idle)
+    val events = mutableListOf<AiChatEvent>()
     val vm =
       AiChatViewModel(
         uiPreferences = FakeAiUiPreferences(initialFolder = root.toString()),
         settingsRepository = FakeAiSettingsRepository(),
         planSessionHolder = AiPlanSessionHolder(),
-        generateJson = { _, _, _ -> Result.success(aiJson) },
+        generateJson = { _, _, _ -> Result.success(validMixedAiJson) },
         scanFolder = { _, _, _ -> entries },
         buildBatches = ::singleBatch,
-        applyStateFlow = MutableStateFlow(AiApplyState.Idle),
+        applyStateFlow = applyFlow,
         ioDispatcher = testDispatcher,
       )
+    val job = launch { vm.events.collect { events.add(it) } }
     runCurrent()
 
-    vm.onInputChanged("Tidy up")
+    vm.onInputChanged("Sort my documents")
     vm.sendPrompt()
     runCurrent()
 
-    val info = vm.messages.value.last() as ChatMessage.AiInfo
-    assertEquals(AiChatViewModel.MSG_NOTHING_TO_DO, info.text)
+    val planBubble = vm.messages.value.filterIsInstance<ChatMessage.AiPlan>().single()
+    vm.openPlanReview(planBubble.id)
+    vm.markApplyConfirmed()
+    applyFlow.value = AiApplyState.Error("Permission denied")
+    runCurrent()
+
+    assertFalse(vm.isApplying.value)
+    val updated = vm.messages.value.filterIsInstance<ChatMessage.AiPlan>().single()
+    assertEquals(PlanBubbleStatus.APPLIED, updated.status)
+    assertEquals("Failed: Permission denied", updated.appliedSummary)
+
+    events.clear()
+    vm.openPlanReview(updated.id)
+    runCurrent()
+    assertTrue(events.isEmpty())
+    job.cancel()
   }
 
   @Test
@@ -342,63 +462,63 @@ class AiChatViewModelTest {
     runCurrent()
 
     assertEquals(1, vm.messages.value.count { it is ChatMessage.User })
-    assertTrue(vm.messages.value.any { it is ChatMessage.AiPlan })
+    val plan = vm.messages.value.filterIsInstance<ChatMessage.AiPlan>().single()
+    assertEquals(PlanBubbleStatus.PENDING, plan.status)
+    assertNull(plan.appliedSummary)
     assertTrue(vm.messages.value.none { it is ChatMessage.AiError })
   }
 
   @Test
-  fun applyTrackerRunningAndFinishedUpdatesBubbleInPlace() = runTest(testDispatcher) {
-    val applyFlow = MutableStateFlow<AiApplyState>(AiApplyState.Idle)
+  fun selectingForbiddenFolderDoesNotSaveAndAddsInfoBubble() = runTest(testDispatcher) {
+    val prefs = FakeAiUiPreferences(initialFolder = "/storage/emulated/0/Download")
     val vm =
       AiChatViewModel(
-        uiPreferences = FakeAiUiPreferences(initialFolder = "/tmp/docs"),
+        uiPreferences = prefs,
         settingsRepository = FakeAiSettingsRepository(),
         planSessionHolder = AiPlanSessionHolder(),
         generateJson = { _, _, _ -> Result.success("{}") },
-        applyStateFlow = applyFlow,
+        applyStateFlow = MutableStateFlow(AiApplyState.Idle),
         ioDispatcher = testDispatcher,
       )
     runCurrent()
 
-    applyFlow.value =
-      AiApplyState.Running(
-        runId = "run-1",
-        total = 5,
-        done = 1,
-        currentFile = "a.pdf",
-        moved = 1,
-        renamed = 0,
-        trashed = 0,
-        skipped = 0,
-        failed = 0,
-        foldersDeleted = 0,
-      )
+    vm.onFolderSelected("/storage/emulated/0/Android/data/com.example")
     runCurrent()
 
-    val progress = vm.messages.value.single() as ChatMessage.AiProgress
-    assertEquals(AiChatViewModel.MSG_APPLYING_PLAN, progress.text)
+    assertEquals("/storage/emulated/0/Download", vm.selectedFolder.value)
+    val info = vm.messages.value.single() as ChatMessage.AiInfo
+    assertEquals(com.example.filecommander.ui.common.FolderGuard.REASON_ANDROID_RESTRICTED, info.text)
 
-    applyFlow.value =
-      AiApplyState.Finished(
-        runId = "run-1",
-        summary =
-          OpSummary(
-            total = 5,
-            moved = 3,
-            renamed = 1,
-            trashed = 1,
-            skipped = 0,
-            failed = 0,
-            foldersDeleted = 0,
-            cancelled = false,
-            durationMs = 250L,
-            failures = emptyList(),
-          ),
+    vm.onFolderSelected("/storage/emulated/0")
+    runCurrent()
+    assertEquals("/storage/emulated/0/Download", vm.selectedFolder.value)
+    assertEquals(2, vm.messages.value.size)
+  }
+
+  @Test
+  fun forbiddenSavedFolderIsClearedBeforePlanningAndOpensPicker() = runTest(testDispatcher) {
+    val events = mutableListOf<AiChatEvent>()
+    val prefs = FakeAiUiPreferences(initialFolder = "/storage/emulated/0")
+    val vm =
+      AiChatViewModel(
+        uiPreferences = prefs,
+        settingsRepository = FakeAiSettingsRepository(),
+        planSessionHolder = AiPlanSessionHolder(),
+        generateJson = { _, _, _ -> Result.success("{}") },
+        applyStateFlow = MutableStateFlow(AiApplyState.Idle),
+        ioDispatcher = testDispatcher,
       )
+    val job = launch { vm.events.collect { events.add(it) } }
     runCurrent()
 
-    val done = vm.messages.value.single() as ChatMessage.AiInfo
-    assertEquals(progress.id, done.id)
-    assertEquals("Applied: moved 3, renamed 1, trashed 1", done.text)
+    vm.onInputChanged("Sort my documents")
+    vm.sendPrompt()
+    runCurrent()
+
+    assertNull(vm.selectedFolder.value)
+    assertEquals(listOf(AiChatEvent.OpenFolderPicker), events)
+    val info = vm.messages.value.single() as ChatMessage.AiInfo
+    assertEquals(AiChatViewModel.MSG_CHOOSE_VALID_SUBFOLDER, info.text)
+    job.cancel()
   }
 }

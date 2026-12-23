@@ -8,6 +8,7 @@ import com.example.filecommander.data.ConflictPolicy
 import com.example.filecommander.data.Rule
 import com.example.filecommander.data.RuleRepository
 import com.example.filecommander.data.ServiceLocator
+import com.example.filecommander.ui.common.FolderGuard
 import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -34,11 +35,23 @@ data class RuleEditorUiState(
   val isNameValid: Boolean
     get() = name.isNotBlank()
 
+  val destinationGuardError: String?
+    get() =
+      destinationFolder.takeIf { it.isNotBlank() }?.let { path ->
+        FolderGuard.check(path).takeUnless { it.allowed }?.reason
+      }
+
+  val sourceGuardError: String?
+    get() =
+      sourceFolders.firstNotNullOfOrNull { path ->
+        FolderGuard.check(path).takeUnless { it.allowed }?.reason
+      }
+
   val isSourcesValid: Boolean
-    get() = sourceFolders.isNotEmpty()
+    get() = sourceFolders.isNotEmpty() && sourceGuardError == null
 
   val isDestinationValid: Boolean
-    get() = destinationFolder.isNotBlank()
+    get() = destinationFolder.isNotBlank() && destinationGuardError == null
 
   val isConditionsValid: Boolean
     get() =

@@ -28,8 +28,12 @@ import com.example.filecommander.engine.FailedFileDetail
 import com.example.filecommander.engine.FileResult
 import com.example.filecommander.engine.compileRule
 import com.example.filecommander.engine.execute
+import com.example.filecommander.engine.ops.MoveOp
 import com.example.filecommander.engine.ops.OpExecutor
 import com.example.filecommander.engine.ops.OpSummary
+import com.example.filecommander.engine.ops.RenameOp
+import com.example.filecommander.engine.ops.TrashOp
+import com.example.filecommander.ui.common.FolderGuard
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -233,6 +237,28 @@ class FileManagementService : Service() {
     val ops = AiPlanHolder.get(runId)
     if (runId.isBlank() || ops.isNullOrEmpty()) {
       AiApplyTracker.state.value = AiApplyState.Error("No AI actions found to apply.")
+      if (executionJob?.isActive != true) {
+        stopSelf(startId)
+      }
+      return
+    }
+
+    FolderGuard.registerStorageRoots(this)
+    val forbiddenReason =
+      ops.firstNotNullOfOrNull { op ->
+        when (op) {
+          is MoveOp ->
+            FolderGuard.check(op.source).takeUnless { it.allowed }?.reason
+              ?: FolderGuard.check(op.destDir).takeUnless { it.allowed }?.reason
+          is RenameOp -> FolderGuard.check(op.source).takeUnless { it.allowed }?.reason
+          is TrashOp ->
+            FolderGuard.check(op.root).takeUnless { it.allowed }?.reason
+              ?: FolderGuard.check(op.source).takeUnless { it.allowed }?.reason
+        }
+      }
+    if (forbiddenReason != null) {
+      AiPlanHolder.remove(runId)
+      AiApplyTracker.state.value = AiApplyState.Error(forbiddenReason)
       if (executionJob?.isActive != true) {
         stopSelf(startId)
       }

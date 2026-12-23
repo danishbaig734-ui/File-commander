@@ -213,19 +213,39 @@ fun FileCommanderApp(
               onNavigateBack = { navController.popBackStack() },
             )
           }
-          composable(AppRoutes.AI) {
+          composable(AppRoutes.AI) { backStackEntry ->
+            val savedState = backStackEntry.savedStateHandle
             AiChatScreen(
               onOpenSettings = { navController.navigate(AppRoutes.AI_SETTINGS) },
               onOpenTrash = { rootPath ->
                 navController.navigate(AppRoutes.trashRoute(rootPath))
               },
-              onNavigateToReview = { navController.navigate(AppRoutes.AI_REVIEW) },
+              onNavigateToReview = {
+                savedState["ai_review_open"] = true
+                savedState["ai_apply_confirmed"] = false
+                navController.navigate(AppRoutes.AI_REVIEW)
+              },
+              consumeReviewOutcome = {
+                val reviewWasOpen = savedState.get<Boolean>("ai_review_open") == true
+                if (!reviewWasOpen) {
+                  null
+                } else {
+                  val confirmed = savedState.get<Boolean>("ai_apply_confirmed") == true
+                  savedState["ai_review_open"] = false
+                  savedState["ai_apply_confirmed"] = false
+                  confirmed
+                }
+              },
             )
           }
           composable(AppRoutes.AI_REVIEW) {
             PlanReviewScreen(
               onNavigateBack = { navController.popBackStack() },
               onNavigateToApply = {
+                runCatching {
+                  navController.getBackStackEntry(AppRoutes.AI).savedStateHandle["ai_apply_confirmed"] =
+                    true
+                }
                 navController.navigate(AppRoutes.AI_APPLY) {
                   popUpTo(AppRoutes.AI_REVIEW) { inclusive = true }
                 }

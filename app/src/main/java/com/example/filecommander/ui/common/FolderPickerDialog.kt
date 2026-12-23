@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Environment
+import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOff
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -86,6 +88,9 @@ fun FolderPickerDialog(
   onFolderSelected: (String) -> Unit,
 ) {
   val context = LocalContext.current
+  remember(context) {
+    FolderGuard.registerStorageRoots(context)
+  }
   val hasStorageAccess = remember {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
       Environment.isExternalStorageManager()
@@ -110,7 +115,8 @@ fun FolderPickerDialog(
         candidate != null &&
           candidate.exists() &&
           candidate.isDirectory &&
-          isSameOrChild(candidate, rootDir)
+          isSameOrChild(candidate, rootDir) &&
+          !FolderGuard.check(candidate).isAndroidRestricted
       ) {
         candidate
       } else {
@@ -136,7 +142,11 @@ fun FolderPickerDialog(
         runCatching {
           currentDir
             .listFiles()
-            ?.filter { it.isDirectory && !it.name.startsWith(".") }
+            ?.filter {
+              it.isDirectory &&
+                !it.name.startsWith(".") &&
+                FolderGuard.check(it).allowed
+            }
             ?.sortedBy { it.name.lowercase() }
             ?: emptyList()
         }
@@ -154,7 +164,11 @@ fun FolderPickerDialog(
   val canGoUp =
     currentDir.absolutePath != rootDir.absolutePath &&
       currentDir.parentFile?.let { isSameOrChild(it, rootDir) } == true
-  val canSelectCurrent = allowSelectingRoot || currentDir.absolutePath != rootDir.absolutePath
+  val currentGuardResult = remember(currentDir) { FolderGuard.check(currentDir) }
+  val currentWarning = remember(currentGuardResult) { FolderGuard.pickerWarningFor(currentGuardResult) }
+  val canSelectCurrent =
+    (allowSelectingRoot || currentDir.absolutePath != rootDir.absolutePath) &&
+      currentGuardResult.allowed
 
   Dialog(
     onDismissRequest = onDismiss,
@@ -210,6 +224,26 @@ fun FolderPickerDialog(
               modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
               verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+              if (currentWarning != null) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  modifier =
+                    Modifier.fillMaxWidth().testTag("folder_picker_restricted_warning"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.WarningAmber,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(18.dp),
+                  )
+                  Text(
+                    text = currentWarning,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                  )
+                }
+              }
               Text(
                 text = currentDir.absolutePath,
                 style = MaterialTheme.typography.labelSmall,
@@ -218,7 +252,18 @@ fun FolderPickerDialog(
                 overflow = TextOverflow.Ellipsis,
               )
               Button(
-                onClick = { onFolderSelected(currentDir.absolutePath) },
+                onClick = {
+                  val check = FolderGuard.check(currentDir)
+                  if (check.allowed) {
+                    onFolderSelected(currentDir.absolutePath)
+                  } else {
+                    Toast.makeText(
+                      context,
+                      FolderGuard.pickerWarningFor(check) ?: check.reason.orEmpty(),
+                      Toast.LENGTH_SHORT,
+                    ).show()
+                  }
+                },
                 enabled = canSelectCurrent,
                 modifier =
                   Modifier.fillMaxWidth().heightIn(min = 50.dp).testTag("folder_picker_select"),
@@ -320,7 +365,18 @@ fun FolderPickerDialog(
                     modifier =
                       Modifier.fillMaxWidth()
                         .heightIn(min = 56.dp)
-                        .clickable { currentDir = folder }
+                        .clickable {
+                          val check = FolderGuard.check(folder)
+                          if (check.allowed) {
+                            currentDir = folder
+                          } else {
+                            Toast.makeText(
+                              context,
+                              FolderGuard.pickerWarningFor(check) ?: check.reason.orEmpty(),
+                              Toast.LENGTH_SHORT,
+                            ).show()
+                          }
+                        }
                         .padding(horizontal = 20.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp),

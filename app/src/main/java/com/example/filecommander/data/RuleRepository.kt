@@ -3,6 +3,7 @@ package com.example.filecommander.data
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -18,6 +19,7 @@ import kotlinx.serialization.json.Json
 
 private const val RULES_DATASTORE_NAME = "rules"
 private const val RULES_JSON_KEY_NAME = "rules_json"
+private const val DEFAULT_RULES_SEEDED_KEY_NAME = "default_rules_seeded"
 
 val Context.rulesDataStore: DataStore<Preferences> by preferencesDataStore(name = RULES_DATASTORE_NAME)
 
@@ -36,6 +38,9 @@ interface RuleRepository {
   suspend fun replaceAll(rules: List<Rule>)
 
   suspend fun addAll(rules: List<Rule>)
+
+  /** Atomically seeds default starter rules on first launch if never seeded before. */
+  suspend fun seedDefaultsIfNeeded()
 }
 
 /**
@@ -45,9 +50,14 @@ interface RuleRepository {
 class DataStoreRuleRepository(
   private val dataStore: DataStore<Preferences>,
   private val json: Json = RuleJson,
+  private val defaultRulesProvider: () -> List<Rule> = DefaultRulesProvider::buildDefaultRules,
 ) : RuleRepository {
 
-  constructor(context: Context) : this(context.applicationContext.rulesDataStore, RuleJson)
+  constructor(context: Context) : this(
+    dataStore = context.applicationContext.rulesDataStore,
+    json = RuleJson,
+    defaultRulesProvider = DefaultRulesProvider::buildDefaultRules,
+  )
 
   private val rulesListSerializer = ListSerializer(Rule.serializer())
 
@@ -130,6 +140,23 @@ class DataStoreRuleRepository(
     }
   }
 
+  override suspend fun seedDefaultsIfNeeded() {
+    dataStore.edit { preferences ->
+      if (preferences[DEFAULT_RULES_SEEDED_KEY] == true) {
+        return@edit
+      }
+      val current = decodeRules(preferences[RULES_JSON_KEY])
+      if (current.isEmpty()) {
+        val defaults =
+          defaultRulesProvider().map { rule ->
+            if (rule.id.isBlank()) rule.copy(id = UUID.randomUUID().toString()) else rule
+          }
+        preferences[RULES_JSON_KEY] = json.encodeToString(rulesListSerializer, defaults)
+      }
+      preferences[DEFAULT_RULES_SEEDED_KEY] = true
+    }
+  }
+
   private fun decodeRules(rawJson: String?): List<Rule> {
     if (rawJson.isNullOrBlank()) return emptyList()
     return runCatching { json.decodeFromString(rulesListSerializer, rawJson) }.getOrElse {
@@ -139,5 +166,7 @@ class DataStoreRuleRepository(
 
   companion object {
     val RULES_JSON_KEY: Preferences.Key<String> = stringPreferencesKey(RULES_JSON_KEY_NAME)
+    val DEFAULT_RULES_SEEDED_KEY: Preferences.Key<Boolean> =
+      booleanPreferencesKey(DEFAULT_RULES_SEEDED_KEY_NAME)
   }
 }

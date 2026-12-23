@@ -231,6 +231,15 @@ fun RuleEditorScreen(
               )
             }
 
+            uiState.destinationGuardError?.let { errorMsg ->
+              Text(
+                text = errorMsg,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.testTag("editor_destination_guard_error"),
+              )
+            }
+
             OutlinedButton(
               onClick = { activePicker = ActiveFolderPicker.DESTINATION },
               modifier =
@@ -302,6 +311,15 @@ fun RuleEditorScreen(
                   }
                 }
               }
+            }
+
+            uiState.sourceGuardError?.let { errorMsg ->
+              Text(
+                text = errorMsg,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.testTag("editor_source_guard_error"),
+              )
             }
 
             FilledTonalButton(
@@ -509,10 +527,18 @@ fun RuleEditorScreen(
               if (!uiState.isDestinationValid) add(stringResource(R.string.editor_missing_dest))
               if (!uiState.isConditionsValid) add(stringResource(R.string.editor_missing_condition))
             }
+            val guardError = uiState.destinationGuardError ?: uiState.sourceGuardError
             Text(
-              text = stringResource(R.string.editor_validation_hint, missing.joinToString(", ")),
+              text =
+                guardError
+                  ?: stringResource(R.string.editor_validation_hint, missing.joinToString(", ")),
               style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              color =
+                if (guardError != null) {
+                  MaterialTheme.colorScheme.error
+                } else {
+                  MaterialTheme.colorScheme.onSurfaceVariant
+                },
               modifier = Modifier.padding(horizontal = 4.dp),
             )
           }

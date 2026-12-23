@@ -16,6 +16,7 @@ import com.example.filecommander.ai.plan.Planner
 import com.example.filecommander.data.ServiceLocator
 import com.example.filecommander.service.AiApplyState
 import com.example.filecommander.service.AiApplyTracker
+import com.example.filecommander.ui.common.FolderGuard
 import java.nio.file.Path
 import java.nio.file.Paths
 import java.util.UUID
@@ -36,6 +37,13 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/** Lifecycle state of an [ChatMessage.AiPlan] bubble preventing duplicate applies. */
+enum class PlanBubbleStatus {
+  PENDING,
+  APPLYING,
+  APPLIED,
+}
+
 /** Message types displayed inside the AI Organize chat timeline. */
 sealed class ChatMessage {
   abstract val id: String
@@ -53,6 +61,8 @@ sealed class ChatMessage {
     val unrecognizedCount: Int,
     val folderCount: Int,
     val root: String,
+    val status: PlanBubbleStatus = PlanBubbleStatus.PENDING,
+    val appliedSummary: String? = null,
   ) : ChatMessage()
 
   data class AiInfo(override val id: String, val text: String) : ChatMessage()
@@ -109,14 +119,6 @@ class AiChatViewModel(
   private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
 
-  val suggestions: List<String> =
-    listOf(
-      "Sort my documents",
-      "Move marksheets to Important/Marksheets",
-      "Clean junk file names",
-      "Trash old installers and duplicates",
-    )
-
   private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
   val messages: StateFlow<List<ChatMessage>> = _messages.asStateFlow()
 
@@ -125,6 +127,9 @@ class AiChatViewModel(
 
   private val _isPlanning = MutableStateFlow(false)
   val isPlanning: StateFlow<Boolean> = _isPlanning.asStateFlow()
+
+  private val _isApplying = MutableStateFlow(false)
+  val isApplying: StateFlow<Boolean> = _isApplying.asStateFlow()
 
   private val _selectedFolder = MutableStateFlow<String?>(null)
   val selectedFolder: StateFlow<String?> = _selectedFolder.asStateFlow()
@@ -139,13 +144,19 @@ class AiChatViewModel(
   private val promptsByErrorId = mutableMapOf<String, String>()
 
   private var planningJob: Job? = null
-  private var activeApplyBubbleId: String? = null
-  private var lastHandledApplyRunId: String? = null
-  private var lastHandledApplyError: String? = null
+  private var activePlanBubbleId: String? = null
+  private var activeApplyRunId: String? = null
+  private var reviewApplyConfirmed: Boolean = false
+  private var lastHandledApplyRunId: String? =
+    (applyStateFlow.value as? AiApplyState.Finished)?.runId
+  private var lastHandledApplyError: String? =
+    (applyStateFlow.value as? AiApplyState.Error)?.message
 
   init {
     viewModelScope.launch {
-      uiPreferences.lastFolder.collect { saved -> _selectedFolder.value = saved }
+      uiPreferences.lastFolder.collect { saved ->
+        _selectedFolder.value = saved?.trim()?.takeIf { it.isNotEmpty() }
+      }
     }
     viewModelScope.launch {
       uiPreferences.recursive.collect { saved -> _recursive.value = saved }
@@ -159,11 +170,17 @@ class AiChatViewModel(
     _input.value = value
   }
 
-  fun onSelectSuggestion(text: String) {
-    _input.value = text
-  }
-
   fun onFolderSelected(path: String) {
+    val check = FolderGuard.check(path)
+    if (!check.allowed) {
+      appendMessage(
+        ChatMessage.AiInfo(
+          id = nextId("info"),
+          text = check.reason ?: FolderGuard.REASON_ROOT,
+        )
+      )
+      return
+    }
     _selectedFolder.value = path
     viewModelScope.launch { uiPreferences.setLastFolder(path) }
   }
@@ -185,6 +202,13 @@ class AiChatViewModel(
     val folderPath = _selectedFolder.value?.trim().orEmpty()
     if (folderPath.isEmpty()) {
       appendMessage(ChatMessage.AiInfo(id = nextId("info"), text = MSG_CHOOSE_FOLDER_FIRST))
+      _events.tryEmit(AiChatEvent.OpenFolderPicker)
+      return
+    }
+    if (!FolderGuard.check(folderPath).allowed) {
+      _selectedFolder.value = null
+      viewModelScope.launch { uiPreferences.setLastFolder("") }
+      appendMessage(ChatMessage.AiInfo(id = nextId("info"), text = MSG_CHOOSE_VALID_SUBFOLDER))
       _events.tryEmit(AiChatEvent.OpenFolderPicker)
       return
     }
@@ -220,6 +244,13 @@ class AiChatViewModel(
       _events.tryEmit(AiChatEvent.OpenFolderPicker)
       return
     }
+    if (!FolderGuard.check(folderPath).allowed) {
+      _selectedFolder.value = null
+      viewModelScope.launch { uiPreferences.setLastFolder("") }
+      appendMessage(ChatMessage.AiInfo(id = nextId("info"), text = MSG_CHOOSE_VALID_SUBFOLDER))
+      _events.tryEmit(AiChatEvent.OpenFolderPicker)
+      return
+    }
 
     removeMessage(id)
     val recursiveSnapshot = _recursive.value
@@ -242,13 +273,38 @@ class AiChatViewModel(
       }
   }
 
-  /** Passes the stored [AiPlan] + entries to [AiPlanSessionHolder] and opens Plan Review. */
+  /**
+   * Transitions a [PlanBubbleStatus.PENDING] plan bubble to [PlanBubbleStatus.APPLYING] immediately
+   * to guard against double-taps, stores the session in [AiPlanSessionHolder], and opens Review.
+   */
   fun openPlanReview(planBubbleId: String) {
+    if (_isPlanning.value || _isApplying.value || activePlanBubbleId != null) return
+
+    val bubble =
+      _messages.value.firstOrNull { it.id == planBubbleId } as? ChatMessage.AiPlan ?: return
+    if (bubble.status != PlanBubbleStatus.PENDING) return
+
     val stored = plansByBubbleId[planBubbleId]
     if (stored == null) {
       appendMessage(ChatMessage.AiInfo(id = nextId("info"), text = MSG_PLAN_MISSING))
       return
     }
+
+    // Snapshot any pre-existing terminal apply state so it cannot falsely resolve this new review.
+    when (val current = applyStateFlow.value) {
+      is AiApplyState.Finished -> lastHandledApplyRunId = current.runId
+      is AiApplyState.Error -> lastHandledApplyError = current.message
+      else -> Unit
+    }
+
+    activePlanBubbleId = planBubbleId
+    activeApplyRunId = null
+    reviewApplyConfirmed = false
+    _isApplying.value = true
+    updatePlanBubble(planBubbleId) {
+      it.copy(status = PlanBubbleStatus.APPLYING, appliedSummary = null)
+    }
+
     planSessionHolder.setSession(
       AiPlanSession(
         plan = stored.plan,
@@ -260,12 +316,38 @@ class AiChatViewModel(
     _events.tryEmit(AiChatEvent.OpenReview)
   }
 
+  /** Marks that the user confirmed Apply inside PlanReviewScreen. */
+  fun markApplyConfirmed() {
+    if (activePlanBubbleId != null) {
+      reviewApplyConfirmed = true
+    }
+  }
+
+  /**
+   * Reverts an active plan bubble back to [PlanBubbleStatus.PENDING] when the user backs out of
+   * PlanReviewScreen without starting an apply run.
+   */
+  fun onReviewDismissedWithoutApply() {
+    val targetId = activePlanBubbleId ?: return
+    if (
+      reviewApplyConfirmed ||
+        activeApplyRunId != null ||
+        applyStateFlow.value is AiApplyState.Running
+    ) {
+      return
+    }
+    activePlanBubbleId = null
+    _isApplying.value = false
+    updatePlanBubble(targetId) { it.copy(status = PlanBubbleStatus.PENDING) }
+  }
+
   /** Opens AI Settings from an error bubble action (e.g., invalid API key). */
   fun openSettings() {
     _events.tryEmit(AiChatEvent.OpenSettings)
   }
 
   fun discardMessage(id: String) {
+    if (id == activePlanBubbleId) return
     plansByBubbleId.remove(id)
     promptsByErrorId.remove(id)
     removeMessage(id)
@@ -402,6 +484,8 @@ class AiChatViewModel(
           unrecognizedCount = unrecognizedCount,
           folderCount = plan.folders.size,
           root = folderPath,
+          status = PlanBubbleStatus.PENDING,
+          appliedSummary = null,
         )
       )
     } catch (ce: CancellationException) {
@@ -439,37 +523,47 @@ class AiChatViewModel(
       AiApplyState.Idle -> Unit
       is AiApplyState.Running -> {
         if (state.runId == lastHandledApplyRunId) return
-        val existingId = activeApplyBubbleId
-        if (existingId == null) {
-          val bubbleId = "apply-${state.runId}"
-          activeApplyBubbleId = bubbleId
-          appendMessage(ChatMessage.AiProgress(id = bubbleId, text = MSG_APPLYING_PLAN))
+        activeApplyRunId = state.runId
+        reviewApplyConfirmed = true
+        _isApplying.value = true
+        activePlanBubbleId?.let { id ->
+          updatePlanBubble(id) { it.copy(status = PlanBubbleStatus.APPLYING) }
         }
       }
       is AiApplyState.Finished -> {
         if (state.runId == lastHandledApplyRunId) return
         lastHandledApplyRunId = state.runId
         val s = state.summary
-        val text = "Applied: moved ${s.moved}, renamed ${s.renamed}, trashed ${s.trashed}"
-        val existingId = activeApplyBubbleId
-        activeApplyBubbleId = null
-        if (existingId != null) {
-          replaceMessage(
-            targetId = existingId,
-            replacement = ChatMessage.AiInfo(id = existingId, text = text),
-          )
-        } else {
-          appendMessage(ChatMessage.AiInfo(id = nextId("apply-done"), text = text))
+        val summaryText = "moved ${s.moved}, renamed ${s.renamed}, trashed ${s.trashed}"
+        val targetId = activePlanBubbleId
+        activePlanBubbleId = null
+        activeApplyRunId = null
+        reviewApplyConfirmed = false
+        _isApplying.value = false
+        if (targetId != null) {
+          plansByBubbleId.remove(targetId)
+          updatePlanBubble(targetId) {
+            it.copy(status = PlanBubbleStatus.APPLIED, appliedSummary = summaryText)
+          }
         }
       }
       is AiApplyState.Error -> {
-        val existingId = activeApplyBubbleId
-        activeApplyBubbleId = null
-        if (existingId != null) {
-          removeMessage(existingId)
-        }
-        if (state.message != lastHandledApplyError) {
-          lastHandledApplyError = state.message
+        if (state.message == lastHandledApplyError) return
+        lastHandledApplyError = state.message
+        val targetId = activePlanBubbleId
+        activePlanBubbleId = null
+        activeApplyRunId = null
+        reviewApplyConfirmed = false
+        _isApplying.value = false
+        if (targetId != null) {
+          plansByBubbleId.remove(targetId)
+          updatePlanBubble(targetId) {
+            it.copy(
+              status = PlanBubbleStatus.APPLIED,
+              appliedSummary = "Failed: ${state.message}",
+            )
+          }
+        } else {
           appendMessage(
             ChatMessage.AiError(
               id = nextId("apply-err"),
@@ -497,6 +591,22 @@ class AiChatViewModel(
         list + replacement
       } else {
         list.toMutableList().apply { set(index, replacement) }
+      }
+    }
+  }
+
+  private fun updatePlanBubble(
+    planBubbleId: String,
+    transform: (ChatMessage.AiPlan) -> ChatMessage.AiPlan,
+  ) {
+    _messages.update { list ->
+      val index = list.indexOfFirst { it.id == planBubbleId }
+      val current = list.getOrNull(index) as? ChatMessage.AiPlan ?: return@update list
+      val updated = transform(current)
+      if (updated == current) {
+        list
+      } else {
+        list.toMutableList().apply { set(index, updated) }
       }
     }
   }
@@ -529,8 +639,8 @@ class AiChatViewModel(
     const val MSG_NOTHING_TO_DO = "AI found nothing to do with these files"
     const val MSG_PLAN_READY = "Plan ready"
     const val MSG_PLANNING_FAILED = "Planning failed — please try again"
-    const val MSG_APPLYING_PLAN = "Applying plan…"
     const val MSG_PLAN_MISSING = "Plan is no longer available. Please run again."
+    const val MSG_CHOOSE_VALID_SUBFOLDER = "Choose a valid subfolder first"
 
     val Factory: ViewModelProvider.Factory =
       object : ViewModelProvider.Factory {

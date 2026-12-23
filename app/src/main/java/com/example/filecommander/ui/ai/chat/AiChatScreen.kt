@@ -1,23 +1,16 @@
 package com.example.filecommander.ui.ai.chat
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,7 +23,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -56,13 +48,12 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
-import androidx.compose.material3.SuggestionChip
-import androidx.compose.material3.SuggestionChipDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -83,6 +74,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
@@ -95,20 +89,23 @@ import kotlinx.coroutines.launch
  * Chat-style AI Organize screen with a subtle animated idle gradient that switches cleanly to a
  * solid background as soon as the user begins typing.
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AiChatScreen(
   onOpenSettings: () -> Unit,
   onOpenTrash: (String) -> Unit,
   onNavigateToReview: () -> Unit,
+  consumeReviewOutcome: () -> Boolean? = { null },
   modifier: Modifier = Modifier,
   viewModel: AiChatViewModel = viewModel(factory = AiChatViewModel.Factory),
 ) {
   val messages by viewModel.messages.collectAsStateWithLifecycle()
   val input by viewModel.input.collectAsStateWithLifecycle()
   val isPlanning by viewModel.isPlanning.collectAsStateWithLifecycle()
+  val isApplying by viewModel.isApplying.collectAsStateWithLifecycle()
   val selectedFolder by viewModel.selectedFolder.collectAsStateWithLifecycle()
   val recursive by viewModel.recursive.collectAsStateWithLifecycle()
+  val lifecycleOwner = LocalLifecycleOwner.current
 
   val isIdle = input.isEmpty()
   val backgroundColor = MaterialTheme.colorScheme.background
@@ -136,6 +133,20 @@ fun AiChatScreen(
   val chooseFolderFirst = stringResource(R.string.trash_choose_folder_first)
   val chooseFolderLabel = stringResource(R.string.ai_chat_choose_folder)
 
+  DisposableEffect(lifecycleOwner, viewModel, consumeReviewOutcome) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) {
+        when (consumeReviewOutcome()) {
+          true -> viewModel.markApplyConfirmed()
+          false -> viewModel.onReviewDismissedWithoutApply()
+          null -> Unit
+        }
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
+
   LaunchedEffect(viewModel) {
     viewModel.events.collect { event ->
       when (event) {
@@ -148,7 +159,11 @@ fun AiChatScreen(
 
   val lastMessageKey =
     messages.lastOrNull()?.let { msg ->
-      if (msg is ChatMessage.AiProgress) "${msg.id}:${msg.text}" else msg.id
+      when (msg) {
+        is ChatMessage.AiProgress -> "${msg.id}:${msg.text}"
+        is ChatMessage.AiPlan -> "${msg.id}:${msg.status}:${msg.appliedSummary.orEmpty()}"
+        else -> msg.id
+      }
     }
   LaunchedEffect(messages.size, lastMessageKey) {
     if (messages.isNotEmpty()) {
@@ -245,6 +260,7 @@ fun AiChatScreen(
           if (messages.isEmpty()) {
             AiEmptyHero(modifier = Modifier.align(Alignment.Center))
           } else {
+            val isReviewEnabled = !isPlanning && !isApplying
             LazyColumn(
               state = listState,
               modifier = Modifier.fillMaxSize().testTag("ai_chat_messages"),
@@ -254,46 +270,13 @@ fun AiChatScreen(
               items(items = messages, key = { it.id }) { msg ->
                 ChatMessageItem(
                   message = msg,
+                  isReviewEnabled = isReviewEnabled,
                   onReviewPlan = viewModel::openPlanReview,
                   onDiscard = viewModel::discardMessage,
                   onRetry = viewModel::retry,
                   onOpenSettings = viewModel::openSettings,
                 )
               }
-            }
-          }
-        }
-
-        AnimatedVisibility(
-          visible = isIdle,
-          enter = fadeIn(tween(200)) + slideInVertically(tween(200)) { it / 2 },
-          exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { it / 2 },
-        ) {
-          FlowRow(
-            modifier =
-              Modifier.fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp)
-                .testTag("ai_chat_suggestions"),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-          ) {
-            viewModel.suggestions.forEachIndexed { index, suggestion ->
-              SuggestionChip(
-                onClick = { viewModel.onSelectSuggestion(suggestion) },
-                label = {
-                  Text(
-                    text = suggestion,
-                    style = MaterialTheme.typography.labelMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                  )
-                },
-                colors =
-                  SuggestionChipDefaults.suggestionChipColors(
-                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
-                  ),
-                modifier = Modifier.heightIn(min = 48.dp).testTag("ai_chat_suggestion_$index"),
-              )
             }
           }
         }
@@ -416,8 +399,7 @@ private fun ChatInputBar(
       horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
       Box(
-        modifier =
-          Modifier.weight(1f).heightIn(min = 44.dp).padding(vertical = 10.dp),
+        modifier = Modifier.weight(1f).heightIn(min = 44.dp).padding(vertical = 10.dp),
         contentAlignment = Alignment.CenterStart,
       ) {
         if (value.isEmpty()) {

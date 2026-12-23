@@ -75,7 +75,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.BuildConfig
 import com.example.R
 import com.example.filecommander.data.BackupImportResult
 import com.example.filecommander.data.Rule
@@ -149,14 +148,6 @@ fun RulesListScreen(
           )
         },
         actions = {
-          if (BuildConfig.DEBUG) {
-            TextButton(
-              onClick = { viewModel.seedSampleRules() },
-              modifier = Modifier.heightIn(min = 48.dp).testTag("rules_sample_data_button"),
-            ) {
-              Text(text = stringResource(R.string.rules_sample_data))
-            }
-          }
           Box {
             IconButton(
               onClick = { topMenuExpanded = true },
