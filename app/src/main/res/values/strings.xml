@@ -378,4 +378,37 @@
     <string name="trash_empty_confirm_button">Delete permanently</string>
     <string name="trash_emptied_snackbar">Trash emptied</string>
     <string name="trash_missing_manifest_note">No manifest — recovered from disk</string>
+
+    <!-- AI Chat UI Shell -->
+    <string name="ai_chat_placeholder">Describe how to organize these files…</string>
+    <string name="ai_chat_empty_title">Tell me how to organize this folder</string>
+    <string name="ai_chat_empty_subtitle">Pick a folder above, choose a suggestion below, or describe your cleanup goal.</string>
+    <string name="ai_chat_choose_folder">Choose folder</string>
+    <string name="ai_chat_recursive">Recursive</string>
+    <string name="ai_chat_send">Send</string>
+    <string name="ai_chat_plan_ready">Plan ready</string>
+    <string name="ai_chat_fake_plan_summary">Fake plan preview</string>
+    <string name="ai_chat_review_apply">Review &amp; Apply</string>
+    <string name="ai_chat_review_toast">Review screen wired in next step</string>
+    <string name="ai_chat_discard">Discard</string>
+    <string name="ai_chat_retry">Retry</string>
+    <string name="ai_chat_count_move">Move %1$d</string>
+    <string name="ai_chat_count_rename">Rename %1$d</string>
+    <string name="ai_chat_count_trash">Trash %1$d</string>
+    <string name="ai_chat_count_unrecognized">Unrecognized %1$d</string>
+    <string name="ai_chat_count_folders">Folders %1$d</string>
+    <string name="ai_chat_planning">Planning…</string>
+    <string name="ai_chat_choose_folder_first">Choose a folder first</string>
+    <string name="ai_chat_add_api_key_info">Add your API key in settings</string>
+    <string name="ai_chat_open_settings">Open settings</string>
+    <string name="ai_chat_scanning">Scanning folder…</string>
+    <string name="ai_chat_no_files_found">No files found in this folder</string>
+    <string name="ai_chat_planning_requests">Planning %1$d AI requests for %2$d files…</string>
+    <string name="ai_chat_planning_batch">Planning batch %1$d of %2$d…</string>
+    <string name="ai_chat_partial_failure_warning">Some batches failed — you can retry inside review</string>
+    <string name="ai_chat_nothing_to_do">AI found nothing to do with these files</string>
+    <string name="ai_chat_applying_plan">Applying plan…</string>
+    <string name="ai_chat_applied_summary">Applied: moved %1$d, renamed %2$d, trashed %3$d</string>
+    <string name="ai_chat_planning_failed">Planning failed — please try again</string>
+    <string name="ai_chat_plan_missing">Plan is no longer available. Please run again.</string>
 </resources>

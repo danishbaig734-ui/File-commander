@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -41,9 +42,9 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.filecommander.data.ServiceLocator
 import com.example.filecommander.permissions.PermissionState
-import com.example.filecommander.ui.ai.AiOrganizeScreen
 import com.example.filecommander.ui.ai.AiSettingsScreen
 import com.example.filecommander.ui.ai.apply.AiApplyProgressScreen
+import com.example.filecommander.ui.ai.chat.AiChatScreen
 import com.example.filecommander.ui.ai.review.PlanReviewScreen
 import com.example.filecommander.ui.ai.trash.TrashScreen
 import com.example.filecommander.ui.editor.RuleEditorScreen
@@ -131,7 +132,9 @@ fun FileCommanderApp(
         }
       },
     ) { innerPadding ->
-      Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+      Row(
+        modifier = Modifier.fillMaxSize().padding(innerPadding).consumeWindowInsets(innerPadding),
+      ) {
         if (showTopLevelNav && useNavigationRail) {
           NavigationRail(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
             TopLevelDestination.entries.forEach { destination ->
@@ -211,7 +214,7 @@ fun FileCommanderApp(
             )
           }
           composable(AppRoutes.AI) {
-            AiOrganizeScreen(
+            AiChatScreen(
               onOpenSettings = { navController.navigate(AppRoutes.AI_SETTINGS) },
               onOpenTrash = { rootPath ->
                 navController.navigate(AppRoutes.trashRoute(rootPath))

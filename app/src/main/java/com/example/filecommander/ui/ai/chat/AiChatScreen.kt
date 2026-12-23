@@ -1,0 +1,492 @@
+package com.example.filecommander.ui.ai.chat
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
+import androidx.compose.material3.SuggestionChip
+import androidx.compose.material3.SuggestionChipDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.R
+import com.example.filecommander.ui.ai.AiSettingsActionIcon
+import com.example.filecommander.ui.common.FolderPickerDialog
+import java.io.File
+import kotlinx.coroutines.launch
+
+/**
+ * Chat-style AI Organize screen with a subtle animated idle gradient that switches cleanly to a
+ * solid background as soon as the user begins typing.
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun AiChatScreen(
+  onOpenSettings: () -> Unit,
+  onOpenTrash: (String) -> Unit,
+  onNavigateToReview: () -> Unit,
+  modifier: Modifier = Modifier,
+  viewModel: AiChatViewModel = viewModel(factory = AiChatViewModel.Factory),
+) {
+  val messages by viewModel.messages.collectAsStateWithLifecycle()
+  val input by viewModel.input.collectAsStateWithLifecycle()
+  val isPlanning by viewModel.isPlanning.collectAsStateWithLifecycle()
+  val selectedFolder by viewModel.selectedFolder.collectAsStateWithLifecycle()
+  val recursive by viewModel.recursive.collectAsStateWithLifecycle()
+
+  val isIdle = input.isEmpty()
+  val backgroundColor = MaterialTheme.colorScheme.background
+  val isDark = AiChatColors.isDarkSurface(backgroundColor)
+  val (c0, c1, c2) = remember(isDark) { AiChatColors.gradientStops(isDark) }
+
+  // Infinite shift animation read strictly inside drawBehind when isIdle is true.
+  val infiniteTransition = rememberInfiniteTransition(label = "ai_bg")
+  val shiftState =
+    infiniteTransition.animateFloat(
+      initialValue = 0f,
+      targetValue = 1f,
+      animationSpec =
+        infiniteRepeatable(
+          animation = tween(durationMillis = 6000, easing = LinearEasing),
+          repeatMode = RepeatMode.Reverse,
+        ),
+      label = "ai_bg_shift",
+    )
+
+  var showFolderPicker by remember { mutableStateOf(false) }
+  val snackbarHostState = remember { SnackbarHostState() }
+  val scope = rememberCoroutineScope()
+  val listState = rememberLazyListState()
+  val chooseFolderFirst = stringResource(R.string.trash_choose_folder_first)
+  val chooseFolderLabel = stringResource(R.string.ai_chat_choose_folder)
+
+  LaunchedEffect(viewModel) {
+    viewModel.events.collect { event ->
+      when (event) {
+        AiChatEvent.OpenFolderPicker -> showFolderPicker = true
+        AiChatEvent.OpenSettings -> onOpenSettings()
+        AiChatEvent.OpenReview -> onNavigateToReview()
+      }
+    }
+  }
+
+  val lastMessageKey =
+    messages.lastOrNull()?.let { msg ->
+      if (msg is ChatMessage.AiProgress) "${msg.id}:${msg.text}" else msg.id
+    }
+  LaunchedEffect(messages.size, lastMessageKey) {
+    if (messages.isNotEmpty()) {
+      listState.animateScrollToItem(messages.lastIndex)
+    }
+  }
+
+  val handleOpenTrash: () -> Unit = {
+    val folder = selectedFolder
+    if (!folder.isNullOrBlank()) {
+      onOpenTrash(folder)
+    } else {
+      scope.launch {
+        val result =
+          snackbarHostState.showSnackbar(
+            message = chooseFolderFirst,
+            actionLabel = chooseFolderLabel,
+          )
+        if (result == SnackbarResult.ActionPerformed) {
+          showFolderPicker = true
+        }
+      }
+    }
+  }
+
+  Box(
+    modifier =
+      modifier
+        .fillMaxSize()
+        .drawBehind {
+          if (isIdle) {
+            val shift = shiftState.value
+            val offsetX = shift * size.width * 0.45f
+            val brush =
+              Brush.linearGradient(
+                colorStops = arrayOf(0f to c0, 0.5f to c1, 1f to c2),
+                start = Offset(offsetX - size.width * 0.15f, 0f),
+                end = Offset(offsetX + size.width * 0.85f, size.height),
+              )
+            drawRect(brush = brush)
+          } else {
+            drawRect(color = backgroundColor)
+          }
+        },
+  ) {
+    Scaffold(
+      modifier = Modifier.fillMaxSize(),
+      containerColor = Color.Transparent,
+      contentWindowInsets = WindowInsets(0, 0, 0, 0),
+      snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+      topBar = {
+        Column(modifier = Modifier.fillMaxWidth().systemBarsPadding()) {
+          TopAppBar(
+            title = {
+              Text(
+                text = stringResource(R.string.ai_organize_title),
+                style = MaterialTheme.typography.titleLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            },
+            actions = {
+              IconButton(
+                onClick = handleOpenTrash,
+                modifier = Modifier.testTag("ai_trash_button"),
+              ) {
+                Icon(
+                  imageVector = Icons.Outlined.DeleteOutline,
+                  contentDescription = stringResource(R.string.cd_ai_trash),
+                )
+              }
+              AiSettingsActionIcon(onClick = onOpenSettings)
+            },
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+          )
+
+          ContextChipBar(
+            selectedFolder = selectedFolder,
+            recursive = recursive,
+            onChooseFolder = { showFolderPicker = true },
+            onRecursiveChanged = viewModel::onRecursiveChanged,
+          )
+        }
+      },
+    ) { innerPadding ->
+      Column(
+        modifier =
+          Modifier.fillMaxSize()
+            .padding(innerPadding)
+            .navigationBarsPadding()
+            .imePadding(),
+      ) {
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+          if (messages.isEmpty()) {
+            AiEmptyHero(modifier = Modifier.align(Alignment.Center))
+          } else {
+            LazyColumn(
+              state = listState,
+              modifier = Modifier.fillMaxSize().testTag("ai_chat_messages"),
+              contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+              verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+              items(items = messages, key = { it.id }) { msg ->
+                ChatMessageItem(
+                  message = msg,
+                  onReviewPlan = viewModel::openPlanReview,
+                  onDiscard = viewModel::discardMessage,
+                  onRetry = viewModel::retry,
+                  onOpenSettings = viewModel::openSettings,
+                )
+              }
+            }
+          }
+        }
+
+        AnimatedVisibility(
+          visible = isIdle,
+          enter = fadeIn(tween(200)) + slideInVertically(tween(200)) { it / 2 },
+          exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { it / 2 },
+        ) {
+          FlowRow(
+            modifier =
+              Modifier.fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp)
+                .testTag("ai_chat_suggestions"),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            viewModel.suggestions.forEachIndexed { index, suggestion ->
+              SuggestionChip(
+                onClick = { viewModel.onSelectSuggestion(suggestion) },
+                label = {
+                  Text(
+                    text = suggestion,
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                },
+                colors =
+                  SuggestionChipDefaults.suggestionChipColors(
+                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
+                  ),
+                modifier = Modifier.heightIn(min = 48.dp).testTag("ai_chat_suggestion_$index"),
+              )
+            }
+          }
+        }
+
+        ChatInputBar(
+          value = input,
+          isPlanning = isPlanning,
+          onValueChange = viewModel::onInputChanged,
+          onSend = viewModel::sendPrompt,
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+        )
+      }
+    }
+  }
+
+  if (showFolderPicker) {
+    FolderPickerDialog(
+      title = stringResource(R.string.ai_chat_choose_folder),
+      initialPath = selectedFolder,
+      onDismiss = { showFolderPicker = false },
+      onFolderSelected = { path ->
+        showFolderPicker = false
+        viewModel.onFolderSelected(path)
+      },
+    )
+  }
+}
+
+@Composable
+private fun ContextChipBar(
+  selectedFolder: String?,
+  recursive: Boolean,
+  onChooseFolder: () -> Unit,
+  onRecursiveChanged: (Boolean) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val folderLabel =
+    remember(selectedFolder) {
+      selectedFolder?.takeIf { it.isNotBlank() }?.let { File(it).name.ifBlank { it } }
+    } ?: stringResource(R.string.ai_chat_choose_folder)
+
+  Row(
+    modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(10.dp),
+  ) {
+    FilterChip(
+      selected = !selectedFolder.isNullOrBlank(),
+      onClick = onChooseFolder,
+      leadingIcon = {
+        Icon(
+          imageVector = Icons.Rounded.FolderOpen,
+          contentDescription = null,
+          modifier = Modifier.size(18.dp),
+        )
+      },
+      label = {
+        Text(
+          text = folderLabel,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      },
+      colors =
+        FilterChipDefaults.filterChipColors(
+          containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+        ),
+      modifier =
+        Modifier.widthIn(max = 220.dp).heightIn(min = 48.dp).testTag("ai_chat_folder_chip"),
+    )
+
+    Spacer(modifier = Modifier.weight(1f))
+
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(4.dp),
+      modifier =
+        Modifier.heightIn(min = 48.dp)
+          .clickable(
+            role = Role.Switch,
+            onClick = { onRecursiveChanged(!recursive) },
+          )
+          .padding(horizontal = 4.dp)
+          .testTag("ai_chat_recursive_toggle"),
+    ) {
+      Text(
+        text = stringResource(R.string.ai_chat_recursive),
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+      Switch(
+        checked = recursive,
+        onCheckedChange = null,
+        modifier = Modifier.scale(0.8f),
+      )
+    }
+  }
+}
+
+@Composable
+private fun ChatInputBar(
+  value: String,
+  isPlanning: Boolean,
+  onValueChange: (String) -> Unit,
+  onSend: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val canSend = value.isNotBlank() && !isPlanning
+
+  Surface(
+    shape = RoundedCornerShape(28.dp),
+    color = MaterialTheme.colorScheme.surfaceContainerLow,
+    tonalElevation = 2.dp,
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+    modifier = modifier.testTag("ai_chat_input_container"),
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+      verticalAlignment = Alignment.Bottom,
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Box(
+        modifier =
+          Modifier.weight(1f).heightIn(min = 44.dp).padding(vertical = 10.dp),
+        contentAlignment = Alignment.CenterStart,
+      ) {
+        if (value.isEmpty()) {
+          Text(
+            text = stringResource(R.string.ai_chat_placeholder),
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+        BasicTextField(
+          value = value,
+          onValueChange = onValueChange,
+          textStyle =
+            MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+          maxLines = 5,
+          cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+          keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+          keyboardActions =
+            KeyboardActions(
+              onSend = {
+                if (canSend) {
+                  onSend()
+                }
+              },
+            ),
+          modifier = Modifier.fillMaxWidth().testTag("ai_chat_input"),
+        )
+      }
+
+      IconButton(
+        onClick = onSend,
+        enabled = canSend,
+        modifier = Modifier.padding(bottom = 2.dp).testTag("ai_chat_send_button"),
+      ) {
+        Surface(
+          shape = CircleShape,
+          color =
+            if (canSend) {
+              MaterialTheme.colorScheme.primary
+            } else {
+              MaterialTheme.colorScheme.surfaceContainerHighest
+            },
+          contentColor =
+            if (canSend) {
+              MaterialTheme.colorScheme.onPrimary
+            } else {
+              MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+            },
+          modifier = Modifier.size(44.dp),
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            if (isPlanning) {
+              CircularProgressIndicator(
+                modifier = Modifier.size(18.dp),
+                strokeWidth = 2.dp,
+                color = MaterialTheme.colorScheme.primary,
+              )
+            } else {
+              Icon(
+                imageVector = Icons.AutoMirrored.Rounded.Send,
+                contentDescription = stringResource(R.string.ai_chat_send),
+                modifier = Modifier.size(20.dp),
+              )
+            }
+          }
+        }
+      }
+    }
+  }
+}
