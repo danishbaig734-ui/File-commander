@@ -3,9 +3,11 @@ package com.example.filecommander.ui.navigation
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.RocketLaunch
 import androidx.compose.material.icons.outlined.RuleFolder
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.RuleFolder
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.example.R
@@ -15,6 +17,7 @@ object AppRoutes {
   const val HOME = "home"
   const val RULES = "rules"
   const val AI = "ai"
+  const val ABOUT = "about"
   const val AI_REVIEW = "ai/review"
   const val AI_APPLY = "ai/apply"
   const val ARG_TRASH_ROOT = "root"
@@ -59,5 +62,12 @@ enum class TopLevelDestination(
     selectedIcon = Icons.Rounded.AutoAwesome,
     unselectedIcon = Icons.Outlined.AutoAwesome,
     testTag = "nav_ai_item",
+  ),
+  ABOUT(
+    route = AppRoutes.ABOUT,
+    labelRes = R.string.nav_about,
+    selectedIcon = Icons.Rounded.RocketLaunch,
+    unselectedIcon = Icons.Outlined.RocketLaunch,
+    testTag = "nav_about_item",
   ),
 }

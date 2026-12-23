@@ -42,6 +42,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.filecommander.data.ServiceLocator
 import com.example.filecommander.permissions.PermissionState
+import com.example.filecommander.ui.about.AboutScreen
 import com.example.filecommander.ui.ai.AiSettingsScreen
 import com.example.filecommander.ui.ai.apply.AiApplyProgressScreen
 import com.example.filecommander.ui.ai.chat.AiChatScreen
@@ -289,6 +290,9 @@ fun FileCommanderApp(
           }
           composable(AppRoutes.AI_SETTINGS) {
             AiSettingsScreen(onNavigateBack = { navController.popBackStack() })
+          }
+          composable(AppRoutes.ABOUT) {
+            AboutScreen()
           }
         }
       }
