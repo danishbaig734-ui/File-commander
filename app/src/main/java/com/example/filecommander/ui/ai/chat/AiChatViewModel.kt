@@ -3,11 +3,17 @@ package com.example.filecommander.ui.ai.chat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.filecommander.ai.AiMode
 import com.example.filecommander.ai.AiSettingsRepository
 import com.example.filecommander.ai.AiUiPreferences
+import com.example.filecommander.ai.ChatRole
+import com.example.filecommander.ai.ChatTurn
 import com.example.filecommander.ai.FileEntry
 import com.example.filecommander.ai.FileScan
 import com.example.filecommander.ai.PayloadBuilder
+import com.example.filecommander.ai.chat.ChatContext
+import com.example.filecommander.ai.chat.ChatContextBuilder
+import com.example.filecommander.ai.chat.ChatPayload
 import com.example.filecommander.ai.plan.ActionType
 import com.example.filecommander.ai.plan.AiPlan
 import com.example.filecommander.ai.plan.AiPlanSession
@@ -50,10 +56,19 @@ enum class PlanBubbleStatus {
 /** Message types displayed inside the AI Organize chat timeline. */
 sealed class ChatMessage {
   abstract val id: String
+  abstract val mode: AiMode
 
-  data class User(override val id: String, val text: String) : ChatMessage()
+  data class User(
+    override val id: String,
+    val text: String,
+    override val mode: AiMode = AiMode.PLAN,
+  ) : ChatMessage()
 
-  data class AiProgress(override val id: String, val text: String) : ChatMessage()
+  data class AiProgress(
+    override val id: String,
+    val text: String,
+    override val mode: AiMode = AiMode.PLAN,
+  ) : ChatMessage()
 
   data class AiPlan(
     override val id: String,
@@ -68,15 +83,28 @@ sealed class ChatMessage {
     val appliedSummary: String? = null,
     val rulesApplied: List<String> = emptyList(),
     val folderCaptions: Map<String, String> = emptyMap(),
+    override val mode: AiMode = AiMode.PLAN,
   ) : ChatMessage()
 
-  data class AiInfo(override val id: String, val text: String) : ChatMessage()
+  data class AiText(
+    override val id: String,
+    val text: String,
+    val planSuggestion: String? = null,
+    override val mode: AiMode = AiMode.CHAT,
+  ) : ChatMessage()
+
+  data class AiInfo(
+    override val id: String,
+    val text: String,
+    override val mode: AiMode = AiMode.PLAN,
+  ) : ChatMessage()
 
   data class AiError(
     override val id: String,
     val text: String,
     val retryable: Boolean = true,
     val openSettings: Boolean = false,
+    override val mode: AiMode = AiMode.PLAN,
   ) : ChatMessage()
 }
 
@@ -124,10 +152,41 @@ class AiChatViewModel(
   private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
   private val loadTrashSummary: suspend () -> TrashSummary = TrashManager::loadSummary,
   private val loadRules: suspend () -> List<Rule> = { emptyList() },
+  private val buildChatContext: suspend (
+    root: Path,
+    recursive: Boolean,
+    onProgress: (String) -> Unit,
+  ) -> ChatContext = ChatContextBuilder::build,
+  private val chatWithContext: suspend (
+    history: List<ChatTurn>,
+    contextJson: String,
+    userMessage: String,
+  ) -> Result<String> = { _, _, _ -> Result.failure(IllegalStateException("Chat is not configured")) },
 ) : ViewModel() {
+
+  private val _mode = MutableStateFlow(AiMode.PLAN)
+  val mode: StateFlow<AiMode> = _mode.asStateFlow()
+
+  private val _messagesPlan = MutableStateFlow<List<ChatMessage>>(emptyList())
+  val messagesPlan: StateFlow<List<ChatMessage>> = _messagesPlan.asStateFlow()
+
+  private val _messagesChat = MutableStateFlow<List<ChatMessage>>(emptyList())
+  val messagesChat: StateFlow<List<ChatMessage>> = _messagesChat.asStateFlow()
 
   private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
   val messages: StateFlow<List<ChatMessage>> = _messages.asStateFlow()
+
+  private val _chatHistory = MutableStateFlow<List<ChatTurn>>(emptyList())
+  val chatHistory: StateFlow<List<ChatTurn>> = _chatHistory.asStateFlow()
+
+  private val _chatContext = MutableStateFlow<ChatContext?>(null)
+  val chatContext: StateFlow<ChatContext?> = _chatContext.asStateFlow()
+
+  private val _isChatResponding = MutableStateFlow(false)
+  val isChatResponding: StateFlow<Boolean> = _isChatResponding.asStateFlow()
+
+  private val _chatError = MutableStateFlow<String?>(null)
+  val chatError: StateFlow<String?> = _chatError.asStateFlow()
 
   private val _input = MutableStateFlow("")
   val input: StateFlow<String> = _input.asStateFlow()
@@ -152,8 +211,10 @@ class AiChatViewModel(
 
   private val plansByBubbleId = mutableMapOf<String, StoredAiPlan>()
   private val promptsByErrorId = mutableMapOf<String, String>()
+  private val chatPromptsByErrorId = mutableMapOf<String, String>()
 
   private var planningJob: Job? = null
+  private var chatJob: Job? = null
   private var activePlanBubbleId: String? = null
   private var activeApplyRunId: String? = null
   private var reviewApplyConfirmed: Boolean = false
@@ -189,6 +250,74 @@ class AiChatViewModel(
     }
   }
 
+  fun setMode(newMode: AiMode) {
+    if (_mode.value == newMode) return
+    val previous = _mode.value
+    if (previous == AiMode.PLAN && (_isPlanning.value || planningJob?.isActive == true)) {
+      planningJob?.cancel()
+      planningJob = null
+      _isPlanning.value = false
+      appendMessage(
+        ChatMessage.AiInfo(
+          id = nextId("info"),
+          text = MSG_PLAN_CANCELLED_SWITCH,
+          mode = AiMode.PLAN,
+        )
+      )
+    } else if (previous == AiMode.CHAT && (_isChatResponding.value || chatJob?.isActive == true)) {
+      chatJob?.cancel()
+      chatJob = null
+      _isChatResponding.value = false
+      appendMessage(
+        ChatMessage.AiInfo(
+          id = nextId("chat-info"),
+          text = MSG_CHAT_CANCELLED_SWITCH,
+          mode = AiMode.CHAT,
+        )
+      )
+    }
+    _mode.value = newMode
+    syncVisibleMessages()
+  }
+
+  /** Switches from Chat mode to Plan mode with [instruction] prefilled — never auto-sends. */
+  fun handoffToPlan(instruction: String) {
+    val clean = instruction.trim()
+    if (clean.isEmpty()) return
+    setMode(AiMode.PLAN)
+    _input.value = clean
+    appendMessage(
+      ChatMessage.AiInfo(
+        id = nextId("info"),
+        text = MSG_SWITCHED_FROM_CHAT,
+        mode = AiMode.PLAN,
+      )
+    )
+  }
+
+  /** Clears read-only chat history and cached context for the current or selected folder. */
+  fun resetChatContext(folderPath: String? = _selectedFolder.value) {
+    chatJob?.cancel()
+    chatJob = null
+    _isChatResponding.value = false
+    _chatHistory.value = emptyList()
+    _chatContext.value = null
+    _chatError.value = null
+    chatPromptsByErrorId.clear()
+    val label =
+      folderPath?.trim()?.takeIf { it.isNotEmpty() }?.let { path ->
+        runCatching { Paths.get(path).fileName?.toString() }.getOrNull()?.takeIf { it.isNotBlank() }
+          ?: path
+      } ?: "folder"
+    appendMessage(
+      ChatMessage.AiInfo(
+        id = nextId("chat-info"),
+        text = "Context reset for $label",
+        mode = AiMode.CHAT,
+      )
+    )
+  }
+
   fun onInputChanged(value: String) {
     _input.value = value
   }
@@ -200,17 +329,80 @@ class AiChatViewModel(
         ChatMessage.AiInfo(
           id = nextId("info"),
           text = check.reason ?: FolderGuard.REASON_ROOT,
+          mode = _mode.value,
         )
       )
       return
     }
+    val previous = _selectedFolder.value
     _selectedFolder.value = path
     viewModelScope.launch { uiPreferences.setLastFolder(path) }
+    if (previous != path &&
+      (previous != null ||
+        _chatHistory.value.isNotEmpty() ||
+        _chatContext.value != null ||
+        _messagesChat.value.isNotEmpty())
+    ) {
+      resetChatContext(path)
+    }
   }
 
   fun onRecursiveChanged(enabled: Boolean) {
     _recursive.value = enabled
     viewModelScope.launch { uiPreferences.setRecursive(enabled) }
+  }
+
+  /**
+   * Sends a read-only question in Chat mode without modifying files or blocking Plan mode.
+   */
+  fun sendChatPrompt() {
+    val prompt = _input.value.trim()
+    if (prompt.isEmpty() || _isChatResponding.value || chatJob?.isActive == true) return
+
+    val folderPath = _selectedFolder.value?.trim().orEmpty()
+    if (folderPath.isEmpty()) {
+      appendMessage(
+        ChatMessage.AiInfo(
+          id = nextId("chat-info"),
+          text = MSG_CHOOSE_FOLDER_FIRST,
+          mode = AiMode.CHAT,
+        )
+      )
+      _events.tryEmit(AiChatEvent.OpenFolderPicker)
+      return
+    }
+    if (!FolderGuard.check(folderPath).allowed) {
+      _selectedFolder.value = null
+      viewModelScope.launch { uiPreferences.setLastFolder("") }
+      appendMessage(
+        ChatMessage.AiInfo(
+          id = nextId("chat-info"),
+          text = MSG_CHOOSE_VALID_SUBFOLDER,
+          mode = AiMode.CHAT,
+        )
+      )
+      _events.tryEmit(AiChatEvent.OpenFolderPicker)
+      return
+    }
+
+    chatJob =
+      viewModelScope.launch {
+        val apiKey = settingsRepository.apiKey.first()?.trim().orEmpty()
+        if (apiKey.isEmpty()) {
+          appendMessage(
+            ChatMessage.AiInfo(
+              id = nextId("chat-info"),
+              text = MSG_ADD_API_KEY,
+              mode = AiMode.CHAT,
+            )
+          )
+          _events.tryEmit(AiChatEvent.OpenSettings)
+          chatJob = null
+          return@launch
+        }
+
+        runChatFlow(prompt = prompt, folderPath = folderPath, appendUserBubble = true)
+      }
   }
 
   /**
@@ -256,8 +448,36 @@ class AiChatViewModel(
       }
   }
 
-  /** Re-runs planning for a retryable [ChatMessage.AiError] without duplicating the user bubble. */
+  /** Re-runs planning or chat for a retryable [ChatMessage.AiError] without duplicating the user bubble. */
   fun retry(id: String) {
+    val chatPrompt = chatPromptsByErrorId.remove(id)
+    if (chatPrompt != null) {
+      if (_isChatResponding.value || chatJob?.isActive == true) return
+      val folderPath = _selectedFolder.value?.trim().orEmpty()
+      if (folderPath.isEmpty()) {
+        appendMessage(
+          ChatMessage.AiInfo(id = nextId("chat-info"), text = MSG_CHOOSE_FOLDER_FIRST, mode = AiMode.CHAT)
+        )
+        _events.tryEmit(AiChatEvent.OpenFolderPicker)
+        return
+      }
+      removeMessage(id)
+      chatJob =
+        viewModelScope.launch {
+          val apiKey = settingsRepository.apiKey.first()?.trim().orEmpty()
+          if (apiKey.isEmpty()) {
+            appendMessage(
+              ChatMessage.AiInfo(id = nextId("chat-info"), text = MSG_ADD_API_KEY, mode = AiMode.CHAT)
+            )
+            _events.tryEmit(AiChatEvent.OpenSettings)
+            chatJob = null
+            return@launch
+          }
+          runChatFlow(prompt = chatPrompt, folderPath = folderPath, appendUserBubble = false)
+        }
+      return
+    }
+
     if (_isPlanning.value || planningJob?.isActive == true) return
     val originalPrompt = promptsByErrorId.remove(id) ?: return
 
@@ -304,7 +524,7 @@ class AiChatViewModel(
     if (_isPlanning.value || _isApplying.value || activePlanBubbleId != null) return
 
     val bubble =
-      _messages.value.firstOrNull { it.id == planBubbleId } as? ChatMessage.AiPlan ?: return
+      _messagesPlan.value.firstOrNull { it.id == planBubbleId } as? ChatMessage.AiPlan ?: return
     if (bubble.status != PlanBubbleStatus.PENDING) return
 
     val stored = plansByBubbleId[planBubbleId]
@@ -373,12 +593,154 @@ class AiChatViewModel(
     if (id == activePlanBubbleId) return
     plansByBubbleId.remove(id)
     promptsByErrorId.remove(id)
+    chatPromptsByErrorId.remove(id)
     removeMessage(id)
   }
 
   override fun onCleared() {
     planningJob?.cancel()
+    chatJob?.cancel()
     super.onCleared()
+  }
+
+  private suspend fun runChatFlow(
+    prompt: String,
+    folderPath: String,
+    appendUserBubble: Boolean,
+  ) {
+    val recursiveSnapshot = _recursive.value
+    val root = Paths.get(folderPath).toAbsolutePath().normalize()
+    val infoId = nextId("chat-ctx")
+    val progressId = nextId("chat-progress")
+
+    if (appendUserBubble) {
+      _input.value = ""
+      appendMessage(ChatMessage.User(id = nextId("chat-user"), text = prompt, mode = AiMode.CHAT))
+    }
+    _isChatResponding.value = true
+    _chatError.value = null
+
+    var addedContextInfo = false
+    var addedProgress = false
+    try {
+      val existingContext = _chatContext.value
+      val needsScan =
+        existingContext == null ||
+          existingContext.root.toAbsolutePath().normalize() != root ||
+          existingContext.recursive != recursiveSnapshot
+
+      val context =
+        if (needsScan) {
+          addedContextInfo = true
+          appendMessage(
+            ChatMessage.AiInfo(id = infoId, text = MSG_CHAT_READING_FOLDER, mode = AiMode.CHAT)
+          )
+          val built =
+            withContext(ioDispatcher) {
+              buildChatContext(root, recursiveSnapshot) { status ->
+                updateChatInfoText(infoId, status)
+              }
+            }
+          _chatContext.value = built
+          replaceMessage(
+            targetId = infoId,
+            replacement =
+              ChatMessage.AiInfo(
+                id = infoId,
+                text = "Ready — ${built.totalFiles} files. Ask anything.",
+                mode = AiMode.CHAT,
+              ),
+          )
+          built
+        } else {
+          existingContext
+        }
+
+      addedProgress = true
+      appendMessage(
+        ChatMessage.AiProgress(id = progressId, text = MSG_CHAT_THINKING, mode = AiMode.CHAT)
+      )
+
+      val historySnapshot = _chatHistory.value
+      val contextJson = ChatPayload.build(context)
+      val result =
+        withContext(ioDispatcher) {
+          chatWithContext(historySnapshot, contextJson, prompt)
+        }
+      result
+        .onSuccess { reply ->
+          val cleanReply = reply.trim().ifEmpty { "No response received." }
+          _chatHistory.update { current ->
+            (current + ChatTurn(ChatRole.USER, prompt) + ChatTurn(ChatRole.MODEL, cleanReply))
+              .takeLast(MAX_CHAT_HISTORY_TURNS)
+          }
+          val suggestion = prompt.takeIf(::hasPlanIntent)
+          replaceMessage(
+            targetId = progressId,
+            replacement =
+              ChatMessage.AiText(
+                id = progressId,
+                text = cleanReply,
+                planSuggestion = suggestion,
+                mode = AiMode.CHAT,
+              ),
+          )
+        }
+        .onFailure { error ->
+          val errorText = error.message?.takeIf { it.isNotBlank() } ?: MSG_PLANNING_FAILED
+          val isInvalidKey = errorText.contains("Invalid API key", ignoreCase = true)
+          val retryable = !isInvalidKey
+          _chatError.value = errorText
+          if (retryable) {
+            chatPromptsByErrorId[progressId] = prompt
+          }
+          replaceMessage(
+            targetId = progressId,
+            replacement =
+              ChatMessage.AiError(
+                id = progressId,
+                text = errorText,
+                retryable = retryable,
+                openSettings = isInvalidKey,
+                mode = AiMode.CHAT,
+              ),
+          )
+        }
+    } catch (ce: CancellationException) {
+      if (addedContextInfo && _chatContext.value == null) removeMessage(infoId)
+      if (addedProgress) removeMessage(progressId)
+      throw ce
+    } catch (e: Exception) {
+      val errorText = e.message?.takeIf { it.isNotBlank() } ?: MSG_PLANNING_FAILED
+      _chatError.value = errorText
+      val errorId = if (addedProgress) progressId else nextId("chat-err")
+      if (addedContextInfo && _chatContext.value == null) removeMessage(infoId)
+      chatPromptsByErrorId[errorId] = prompt
+      if (addedProgress) {
+        replaceMessage(
+          targetId = progressId,
+          replacement =
+            ChatMessage.AiError(
+              id = errorId,
+              text = errorText,
+              retryable = true,
+              mode = AiMode.CHAT,
+            ),
+        )
+      } else {
+        appendMessage(
+          ChatMessage.AiError(
+            id = errorId,
+            text = errorText,
+            retryable = true,
+            mode = AiMode.CHAT,
+          )
+        )
+      }
+    } finally {
+      _isChatResponding.value = false
+      chatJob = null
+    }
   }
 
   private suspend fun runPlanningFlow(
@@ -612,16 +974,28 @@ class AiChatViewModel(
     }
   }
 
+  private fun syncVisibleMessages() {
+    _messages.value = if (_mode.value == AiMode.CHAT) _messagesChat.value else _messagesPlan.value
+  }
+
   private fun appendMessage(message: ChatMessage) {
-    _messages.update { it + message }
+    if (message.mode == AiMode.CHAT) {
+      _messagesChat.update { it + message }
+    } else {
+      _messagesPlan.update { it + message }
+    }
+    syncVisibleMessages()
   }
 
   private fun removeMessage(id: String) {
-    _messages.update { list -> list.filterNot { it.id == id } }
+    _messagesPlan.update { list -> list.filterNot { it.id == id } }
+    _messagesChat.update { list -> list.filterNot { it.id == id } }
+    syncVisibleMessages()
   }
 
   private fun replaceMessage(targetId: String, replacement: ChatMessage) {
-    _messages.update { list ->
+    val targetFlow = if (replacement.mode == AiMode.CHAT) _messagesChat else _messagesPlan
+    targetFlow.update { list ->
       val index = list.indexOfFirst { it.id == targetId }
       if (index == -1) {
         list + replacement
@@ -629,13 +1003,14 @@ class AiChatViewModel(
         list.toMutableList().apply { set(index, replacement) }
       }
     }
+    syncVisibleMessages()
   }
 
   private fun updatePlanBubble(
     planBubbleId: String,
     transform: (ChatMessage.AiPlan) -> ChatMessage.AiPlan,
   ) {
-    _messages.update { list ->
+    _messagesPlan.update { list ->
       val index = list.indexOfFirst { it.id == planBubbleId }
       val current = list.getOrNull(index) as? ChatMessage.AiPlan ?: return@update list
       val updated = transform(current)
@@ -645,10 +1020,11 @@ class AiChatViewModel(
         list.toMutableList().apply { set(index, updated) }
       }
     }
+    syncVisibleMessages()
   }
 
   private fun updateProgressText(progressId: String, text: String) {
-    _messages.update { list ->
+    _messagesPlan.update { list ->
       val index = list.indexOfFirst { it.id == progressId }
       if (index == -1) {
         list
@@ -661,6 +1037,24 @@ class AiChatViewModel(
         }
       }
     }
+    syncVisibleMessages()
+  }
+
+  private fun updateChatInfoText(infoId: String, text: String) {
+    _messagesChat.update { list ->
+      val index = list.indexOfFirst { it.id == infoId }
+      if (index == -1) {
+        list
+      } else {
+        val current = list[index]
+        if (current is ChatMessage.AiInfo && current.text != text) {
+          list.toMutableList().apply { set(index, current.copy(text = text)) }
+        } else {
+          list
+        }
+      }
+    }
+    syncVisibleMessages()
   }
 
   private fun nextId(prefix: String): String = "$prefix-${UUID.randomUUID()}"
@@ -669,6 +1063,18 @@ class AiChatViewModel(
     const val MSG_CHOOSE_FOLDER_FIRST = "Choose a folder first"
     const val MSG_ADD_API_KEY = "Add your API key in settings"
     const val MSG_SCANNING = "Scanning folder…"
+    const val MSG_CHAT_READING_FOLDER = "Reading folder…"
+    const val MSG_CHAT_THINKING = "Thinking…"
+    const val MSG_SWITCHED_FROM_CHAT = "Switched from Chat — review your instruction and tap Send."
+    const val MSG_PLAN_CANCELLED_SWITCH = "Planning cancelled — switched to Chat."
+    const val MSG_CHAT_CANCELLED_SWITCH = "Response cancelled — switched to Plan."
+    const val MAX_CHAT_HISTORY_TURNS = 10
+
+    private val PLAN_INTENT_REGEX =
+      Regex("""\b(move|rename|delete|trash|organize|sort|clean|apply\s+rules?|run\s+rules?)\b""", RegexOption.IGNORE_CASE)
+
+    internal fun hasPlanIntent(userMessage: String): Boolean =
+      PLAN_INTENT_REGEX.containsMatchIn(userMessage)
     const val MSG_NO_FILES_FOUND = "No files found in this folder"
     const val MSG_PARTIAL_FAILURE_WARNING =
       "Some batches failed — you can retry inside review"
@@ -688,6 +1094,8 @@ class AiChatViewModel(
             planSessionHolder = ServiceLocator.aiPlanSessionHolder,
             generateJson = ServiceLocator.geminiClient::generateJson,
             loadRules = { ServiceLocator.ruleRepository.rules.first() },
+            buildChatContext = ChatContextBuilder::build,
+            chatWithContext = ServiceLocator.geminiClient::chat,
           ) as T
         }
       }

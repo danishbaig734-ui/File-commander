@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -21,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -33,6 +35,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -51,6 +54,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.filecommander.ai.AiMode
 import com.example.filecommander.ui.theme.DarkSuccess
 import com.example.filecommander.ui.theme.DarkSuccessContainer
 import com.example.filecommander.ui.theme.LightSuccess
@@ -64,7 +68,44 @@ private val AiBubbleShape =
   RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 6.dp, bottomEnd = 18.dp)
 
 @Composable
-internal fun AiEmptyHero(modifier: Modifier = Modifier) {
+internal fun AiEmptyHero(
+  mode: AiMode = AiMode.PLAN,
+  modifier: Modifier = Modifier,
+) {
+  if (mode == AiMode.CHAT) {
+    Column(
+      modifier = modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 24.dp),
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.Center,
+    ) {
+      Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.75f),
+        tonalElevation = 1.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+        modifier = Modifier.size(64.dp),
+      ) {
+        Box(contentAlignment = Alignment.Center) {
+          Icon(
+            imageVector = Icons.Rounded.ChatBubbleOutline,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+            modifier = Modifier.size(30.dp),
+          )
+        }
+      }
+      Spacer(modifier = Modifier.height(16.dp))
+      Text(
+        text = stringResource(R.string.ai_chat_mode_empty_hint),
+        style = MaterialTheme.typography.bodyLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.widthIn(max = 300.dp).testTag("ai_chat_mode_empty_hint"),
+      )
+    }
+    return
+  }
+
   Column(
     modifier = modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 24.dp),
     horizontalAlignment = Alignment.CenterHorizontally,
@@ -113,6 +154,7 @@ internal fun ChatMessageItem(
   onDiscard: (String) -> Unit,
   onRetry: (String) -> Unit,
   onOpenSettings: () -> Unit,
+  onCreatePlan: (String) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   when (message) {
@@ -126,6 +168,12 @@ internal fun ChatMessageItem(
         onDiscard = { onDiscard(message.id) },
         modifier = modifier,
       )
+    is ChatMessage.AiText ->
+      AiTextBubble(
+        message = message,
+        onCreatePlan = onCreatePlan,
+        modifier = modifier,
+      )
     is ChatMessage.AiInfo -> AiInfoBubble(message = message, modifier = modifier)
     is ChatMessage.AiError ->
       AiErrorBubble(
@@ -134,6 +182,94 @@ internal fun ChatMessageItem(
         onOpenSettings = onOpenSettings,
         modifier = modifier,
       )
+  }
+}
+
+@Composable
+private fun AiTextBubble(
+  message: ChatMessage.AiText,
+  onCreatePlan: (String) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val lines = remember(message.text) { message.text.lines() }
+  BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+    val maxBubbleWidth = maxWidth * 0.85f
+    Column(
+      horizontalAlignment = Alignment.Start,
+      verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+      Surface(
+        shape = AiBubbleShape,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        tonalElevation = 1.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+        modifier = Modifier.widthIn(max = maxBubbleWidth).testTag("chat_bubble_ai_text"),
+      ) {
+        Column(
+          modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          lines.forEach { rawLine ->
+            val trimmed = rawLine.trim()
+            when {
+              trimmed.isEmpty() -> Spacer(modifier = Modifier.height(4.dp))
+              trimmed.startsWith("- ") || trimmed.startsWith("* ") || trimmed.startsWith("• ") -> {
+                val body = trimmed.substring(2).trim()
+                Row(
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+                  verticalAlignment = Alignment.Top,
+                ) {
+                  Text(
+                    text = "•",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                  )
+                  Text(
+                    text = body,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                  )
+                }
+              }
+              else -> {
+                Text(
+                  text = rawLine,
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = MaterialTheme.colorScheme.onSurface,
+                )
+              }
+            }
+          }
+        }
+      }
+
+      val suggestion = message.planSuggestion?.takeIf { it.isNotBlank() }
+      if (suggestion != null) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          modifier = Modifier.widthIn(max = maxBubbleWidth),
+        ) {
+          OutlinedButton(
+            onClick = { onCreatePlan(suggestion) },
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+            modifier = Modifier.heightIn(min = 48.dp).testTag("chat_create_plan_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.AutoAwesome,
+              contentDescription = null,
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+              text = stringResource(R.string.ai_chat_create_plan),
+              style = MaterialTheme.typography.labelLarge,
+              maxLines = 1,
+            )
+          }
+        }
+      }
+    }
   }
 }
 

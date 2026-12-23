@@ -521,4 +521,279 @@ class AiChatViewModelTest {
     assertEquals(AiChatViewModel.MSG_CHOOSE_VALID_SUBFOLDER, info.text)
     job.cancel()
   }
+
+  @Test
+  fun planAndChatModesKeepSeparateHistoriesAndPreserveInputText() = runTest(testDispatcher) {
+    val root = Paths.get("/tmp/docs")
+    val entries = listOf(FileEntry(1, root.resolve("a.pdf"), "a.pdf", 100L, 1_700_000_000_000L))
+    var contextBuilds = 0
+    val vm =
+      AiChatViewModel(
+        uiPreferences = FakeAiUiPreferences(initialFolder = root.toString()),
+        settingsRepository = FakeAiSettingsRepository(),
+        planSessionHolder = AiPlanSessionHolder(),
+        generateJson = { _, _, _ -> Result.success(validMixedAiJson) },
+        scanFolder = { _, _, _ -> entries },
+        buildBatches = ::singleBatch,
+        applyStateFlow = MutableStateFlow(AiApplyState.Idle),
+        ioDispatcher = testDispatcher,
+        buildChatContext = { r, rec, _ ->
+          contextBuilds += 1
+          com.example.filecommander.ai.chat.ChatContextBuilder.fromEntries(r, rec, entries)
+        },
+        chatWithContext = { history, contextJson, userMessage ->
+          assertTrue(contextJson.contains("a.pdf"))
+          assertTrue(history.isEmpty())
+          Result.success("You asked: $userMessage\n- Item one")
+        },
+      )
+    runCurrent()
+
+    assertEquals(com.example.filecommander.ai.AiMode.PLAN, vm.mode.value)
+    vm.onInputChanged("Organize files")
+    vm.sendPrompt()
+    runCurrent()
+
+    assertTrue(vm.messagesPlan.value.any { it is ChatMessage.AiPlan })
+    assertTrue(vm.messagesChat.value.isEmpty())
+
+    // Preserve draft input when switching modes
+    vm.onInputChanged("What takes the most space?")
+    vm.setMode(com.example.filecommander.ai.AiMode.CHAT)
+    assertEquals("What takes the most space?", vm.input.value)
+    assertTrue(vm.messages.value.isEmpty())
+
+    vm.sendChatPrompt()
+    runCurrent()
+
+    assertEquals(1, contextBuilds)
+    assertEquals("", vm.input.value)
+    assertEquals(2, vm.chatHistory.value.size)
+    assertEquals(com.example.filecommander.ai.ChatRole.USER, vm.chatHistory.value[0].role)
+    assertEquals(com.example.filecommander.ai.ChatRole.MODEL, vm.chatHistory.value[1].role)
+    val readyInfo = vm.messages.value.filterIsInstance<ChatMessage.AiInfo>().single()
+    assertEquals("Ready — 1 files. Ask anything.", readyInfo.text)
+    val reply = vm.messages.value.filterIsInstance<ChatMessage.AiText>().single()
+    assertTrue(reply.text.contains("Item one"))
+    assertEquals(com.example.filecommander.ai.AiMode.CHAT, reply.mode)
+
+    // Switching back to Plan shows only Plan history
+    vm.setMode(com.example.filecommander.ai.AiMode.PLAN)
+    assertTrue(vm.messages.value.any { it is ChatMessage.AiPlan })
+    assertTrue(vm.messages.value.none { it is ChatMessage.AiText })
+  }
+
+  @Test
+  fun changingFolderOrRefreshingResetsChatHistoryAndAddsContextResetBubble() = runTest(testDispatcher) {
+    val vm =
+      AiChatViewModel(
+        uiPreferences = FakeAiUiPreferences(initialFolder = "/storage/emulated/0/Download"),
+        settingsRepository = FakeAiSettingsRepository(),
+        planSessionHolder = AiPlanSessionHolder(),
+        generateJson = { _, _, _ -> Result.success("{}") },
+        applyStateFlow = MutableStateFlow(AiApplyState.Idle),
+        ioDispatcher = testDispatcher,
+        buildChatContext = { r, rec, _ ->
+          com.example.filecommander.ai.chat.ChatContextBuilder.fromEntries(r, rec, emptyList())
+        },
+        chatWithContext = { _, _, _ -> Result.success("Answer") },
+      )
+    runCurrent()
+
+    vm.setMode(com.example.filecommander.ai.AiMode.CHAT)
+    vm.onInputChanged("Hello")
+    vm.sendChatPrompt()
+    runCurrent()
+    assertEquals(2, vm.chatHistory.value.size)
+    assertNotNull(vm.chatContext.value)
+
+    vm.onFolderSelected("/storage/emulated/0/Documents")
+    runCurrent()
+
+    assertTrue(vm.chatHistory.value.isEmpty())
+    assertNull(vm.chatContext.value)
+    val resetInfo = vm.messagesChat.value.last() as ChatMessage.AiInfo
+    assertEquals("Context reset for Documents", resetInfo.text)
+    assertEquals(com.example.filecommander.ai.AiMode.CHAT, resetInfo.mode)
+
+    vm.resetChatContext()
+    val refreshedInfo = vm.messagesChat.value.last() as ChatMessage.AiInfo
+    assertEquals("Context reset for Documents", refreshedInfo.text)
+  }
+
+  @Test
+  fun chatContextReusedUntilRecursiveChangesAndHistoryCappedAt10AndRetryDoesNotDuplicate() =
+    runTest(testDispatcher) {
+      val root = Paths.get("/tmp/chat-ops")
+      val entries = listOf(FileEntry(1, root.resolve("video.mp4"), "video.mp4", 9999L, 1_700_000_000_000L))
+      var scans = 0
+      var calls = 0
+      val vm =
+        AiChatViewModel(
+          uiPreferences = FakeAiUiPreferences(initialFolder = root.toString()),
+          settingsRepository = FakeAiSettingsRepository(),
+          planSessionHolder = AiPlanSessionHolder(),
+          generateJson = { _, _, _ -> Result.success("{}") },
+          applyStateFlow = MutableStateFlow(AiApplyState.Idle),
+          ioDispatcher = testDispatcher,
+          buildChatContext = { r, rec, _ ->
+            scans += 1
+            com.example.filecommander.ai.chat.ChatContextBuilder.fromEntries(r, rec, entries)
+          },
+          chatWithContext = { _, _, msg ->
+            calls += 1
+            if (calls == 2) {
+              Result.failure(IllegalStateException("Network error"))
+            } else {
+              Result.success("Reply to $msg")
+            }
+          },
+        )
+      runCurrent()
+
+      vm.setMode(com.example.filecommander.ai.AiMode.CHAT)
+
+      // First message builds context
+      vm.onInputChanged("m1")
+      vm.sendChatPrompt()
+      runCurrent()
+      assertEquals(1, scans)
+
+      // Second message fails; retry succeeds without duplicating User bubble
+      vm.onInputChanged("m2")
+      vm.sendChatPrompt()
+      runCurrent()
+      assertEquals(1, scans)
+      val err = vm.messagesChat.value.filterIsInstance<ChatMessage.AiError>().single()
+      assertTrue(err.retryable)
+      assertEquals(2, vm.messagesChat.value.count { it is ChatMessage.User })
+
+      vm.retry(err.id)
+      runCurrent()
+      assertEquals(1, scans)
+      assertEquals(2, vm.messagesChat.value.count { it is ChatMessage.User })
+
+      // Toggle recursive -> rebuilds context
+      vm.onRecursiveChanged(true)
+      runCurrent()
+      vm.onInputChanged("m3")
+      vm.sendChatPrompt()
+      runCurrent()
+      assertEquals(2, scans)
+
+      // Push past 10 turns (5 more exchanges)
+      for (i in 4..8) {
+        vm.onInputChanged("m$i")
+        vm.sendChatPrompt()
+        runCurrent()
+      }
+      assertEquals(10, vm.chatHistory.value.size)
+    }
+
+  @Test
+  fun chatPlanIntentSetsSuggestionAndHandoffSwitchesWithoutAutoSend() = runTest(testDispatcher) {
+    val root = Paths.get("/tmp/handoff")
+    val entries = listOf(FileEntry(1, root.resolve("doc.pdf"), "doc.pdf", 2048L, 1_700_000_000_000L))
+    var planCalls = 0
+    val vm =
+      AiChatViewModel(
+        uiPreferences = FakeAiUiPreferences(initialFolder = root.toString()),
+        settingsRepository = FakeAiSettingsRepository(),
+        planSessionHolder = AiPlanSessionHolder(),
+        generateJson = { _, _, _ ->
+          planCalls += 1
+          Result.success("{}")
+        },
+        applyStateFlow = MutableStateFlow(AiApplyState.Idle),
+        ioDispatcher = testDispatcher,
+        buildChatContext = { r, rec, _ ->
+          com.example.filecommander.ai.chat.ChatContextBuilder.fromEntries(r, rec, entries)
+        },
+        chatWithContext = { _, _, _ ->
+          Result.success("I'm read-only — switch to Plan mode to make changes.")
+        },
+      )
+    runCurrent()
+
+    assertFalse(AiChatViewModel.hasPlanIntent("summarize this folder"))
+    assertFalse(AiChatViewModel.hasPlanIntent("what can I remove later?"))
+    assertTrue(AiChatViewModel.hasPlanIntent("move all pdfs to PDFs"))
+    assertTrue(AiChatViewModel.hasPlanIntent("Apply rules to Downloads"))
+
+    vm.setMode(com.example.filecommander.ai.AiMode.CHAT)
+    vm.onInputChanged("summarize this folder")
+    vm.sendChatPrompt()
+    runCurrent()
+    assertNull(vm.messagesChat.value.filterIsInstance<ChatMessage.AiText>().last().planSuggestion)
+
+    val movePrompt = "move all pdfs to PDFs"
+    vm.onInputChanged(movePrompt)
+    vm.sendChatPrompt()
+    runCurrent()
+    val suggestionBubble = vm.messagesChat.value.filterIsInstance<ChatMessage.AiText>().last()
+    assertEquals(movePrompt, suggestionBubble.planSuggestion)
+
+    vm.handoffToPlan(suggestionBubble.planSuggestion!!)
+    runCurrent()
+
+    assertEquals(com.example.filecommander.ai.AiMode.PLAN, vm.mode.value)
+    assertEquals(movePrompt, vm.input.value)
+    assertEquals(0, planCalls)
+    val info = vm.messagesPlan.value.last() as ChatMessage.AiInfo
+    assertEquals(AiChatViewModel.MSG_SWITCHED_FROM_CHAT, info.text)
+  }
+
+  @Test
+  fun switchingModeWhileInFlightCancelsRequestAndAddsInfoBubble() = runTest(testDispatcher) {
+    val root = Paths.get("/tmp/cancel-switch")
+    val entries = listOf(FileEntry(1, root.resolve("a.pdf"), "a.pdf", 1024L, 1_700_000_000_000L))
+    val gate = kotlinx.coroutines.CompletableDeferred<Result<String>>()
+    val vm =
+      AiChatViewModel(
+        uiPreferences = FakeAiUiPreferences(initialFolder = root.toString()),
+        settingsRepository = FakeAiSettingsRepository(),
+        planSessionHolder = AiPlanSessionHolder(),
+        generateJson = { _, _, _ -> gate.await() },
+        scanFolder = { _, _, _ -> entries },
+        buildBatches = ::singleBatch,
+        applyStateFlow = MutableStateFlow(AiApplyState.Idle),
+        ioDispatcher = testDispatcher,
+        buildChatContext = { r, rec, _ ->
+          com.example.filecommander.ai.chat.ChatContextBuilder.fromEntries(r, rec, entries)
+        },
+        chatWithContext = { _, _, _ -> gate.await() },
+      )
+    runCurrent()
+
+    vm.setMode(com.example.filecommander.ai.AiMode.CHAT)
+    vm.onInputChanged("Hello")
+    vm.sendChatPrompt()
+    runCurrent()
+    assertTrue(vm.isChatResponding.value)
+
+    vm.setMode(com.example.filecommander.ai.AiMode.PLAN)
+    runCurrent()
+    assertFalse(vm.isChatResponding.value)
+    assertTrue(
+      vm.messagesChat.value.any {
+        it is ChatMessage.AiInfo && it.text == AiChatViewModel.MSG_CHAT_CANCELLED_SWITCH
+      }
+    )
+
+    vm.onInputChanged("Sort files")
+    vm.sendPrompt()
+    runCurrent()
+    assertTrue(vm.isPlanning.value)
+
+    vm.setMode(com.example.filecommander.ai.AiMode.CHAT)
+    runCurrent()
+    assertFalse(vm.isPlanning.value)
+    assertTrue(
+      vm.messagesPlan.value.any {
+        it is ChatMessage.AiInfo && it.text == AiChatViewModel.MSG_PLAN_CANCELLED_SWITCH
+      }
+    )
+  }
 }
+
+

@@ -41,8 +41,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -51,6 +54,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -87,6 +93,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
+import com.example.filecommander.ai.AiMode
 import com.example.filecommander.ai.trash.TrashManager
 import com.example.filecommander.ui.ai.AiSettingsActionIcon
 import com.example.filecommander.ui.common.FolderPickerDialog
@@ -107,14 +114,18 @@ fun AiChatScreen(
   modifier: Modifier = Modifier,
   viewModel: AiChatViewModel = viewModel(factory = AiChatViewModel.Factory),
 ) {
+  val mode by viewModel.mode.collectAsStateWithLifecycle()
   val messages by viewModel.messages.collectAsStateWithLifecycle()
   val input by viewModel.input.collectAsStateWithLifecycle()
   val isPlanning by viewModel.isPlanning.collectAsStateWithLifecycle()
+  val isChatResponding by viewModel.isChatResponding.collectAsStateWithLifecycle()
   val isApplying by viewModel.isApplying.collectAsStateWithLifecycle()
   val selectedFolder by viewModel.selectedFolder.collectAsStateWithLifecycle()
   val recursive by viewModel.recursive.collectAsStateWithLifecycle()
+  val chatContext by viewModel.chatContext.collectAsStateWithLifecycle()
   val trashSummary by viewModel.trashSummary.collectAsStateWithLifecycle()
   val lifecycleOwner = LocalLifecycleOwner.current
+  val isBusy = if (mode == AiMode.PLAN) isPlanning else isChatResponding
 
   val isIdle = input.isEmpty()
   val backgroundColor = MaterialTheme.colorScheme.background
@@ -287,6 +298,20 @@ fun AiChatScreen(
             onRecursiveChanged = viewModel::onRecursiveChanged,
           )
 
+          if (mode == AiMode.CHAT) {
+            ChatContextStatusRow(
+              chatContext = chatContext,
+              onRefresh = { viewModel.resetChatContext() },
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            )
+          }
+
+          AiModeToggleBar(
+            mode = mode,
+            onModeSelected = viewModel::setMode,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+          )
+
           if (trashSummary.fileCount > 0) {
             val sizeText =
               remember(trashSummary.totalSizeBytes) {
@@ -345,7 +370,7 @@ fun AiChatScreen(
       ) {
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
           if (messages.isEmpty()) {
-            AiEmptyHero(modifier = Modifier.align(Alignment.Center))
+            AiEmptyHero(mode = mode, modifier = Modifier.align(Alignment.Center))
           } else {
             val isReviewEnabled = !isPlanning && !isApplying
             LazyColumn(
@@ -362,6 +387,7 @@ fun AiChatScreen(
                   onDiscard = viewModel::discardMessage,
                   onRetry = viewModel::retry,
                   onOpenSettings = viewModel::openSettings,
+                  onCreatePlan = viewModel::handoffToPlan,
                 )
               }
             }
@@ -369,11 +395,18 @@ fun AiChatScreen(
         }
 
         ChatInputBar(
+          mode = mode,
           value = input,
-          isPlanning = isPlanning,
+          isBusy = isBusy,
           onValueChange = viewModel::onInputChanged,
           onVoiceClick = launchVoiceInput,
-          onSend = viewModel::sendPrompt,
+          onSend = {
+            if (mode == AiMode.CHAT) {
+              viewModel.sendChatPrompt()
+            } else {
+              viewModel.sendPrompt()
+            }
+          },
           modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
         )
       }
@@ -465,16 +498,129 @@ private fun ContextChipBar(
 }
 
 @Composable
+private fun ChatContextStatusRow(
+  chatContext: com.example.filecommander.ai.chat.ChatContext?,
+  onRefresh: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Row(
+    modifier = modifier.heightIn(min = 48.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(6.dp),
+  ) {
+    val statusText =
+      if (chatContext != null) {
+        val sizeMb =
+          remember(chatContext.totalSizeBytes) {
+            val mb = chatContext.totalSizeBytes.coerceAtLeast(0L) / 1_048_576.0
+            val formatted = String.format(java.util.Locale.US, "%.1f", mb)
+            if (formatted.endsWith(".0")) formatted.dropLast(2) else formatted
+          }
+        stringResource(
+          R.string.ai_chat_context_status,
+          chatContext.totalFiles,
+          sizeMb,
+          chatContext.uniqueExtensionCount,
+        )
+      } else {
+        stringResource(R.string.ai_chat_context_idle)
+      }
+    Text(
+      text = statusText,
+      style = MaterialTheme.typography.labelSmall,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+      modifier = Modifier.weight(1f).testTag("ai_chat_context_status"),
+    )
+    IconButton(
+      onClick = onRefresh,
+      modifier = Modifier.testTag("ai_chat_refresh_button"),
+    ) {
+      Icon(
+        imageVector = Icons.Rounded.Refresh,
+        contentDescription = stringResource(R.string.cd_reset_chat_context),
+        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.size(18.dp),
+      )
+    }
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AiModeToggleBar(
+  mode: AiMode,
+  onModeSelected: (AiMode) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val colors =
+    SegmentedButtonDefaults.colors(
+      activeContainerColor = MaterialTheme.colorScheme.primaryContainer,
+      activeContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+      inactiveContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+      inactiveContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+  SingleChoiceSegmentedButtonRow(
+    modifier = modifier.testTag("ai_mode_toggle"),
+  ) {
+    SegmentedButton(
+      selected = mode == AiMode.PLAN,
+      onClick = { onModeSelected(AiMode.PLAN) },
+      shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+      colors = colors,
+      icon = {
+        Icon(
+          imageVector = Icons.Rounded.AutoAwesome,
+          contentDescription = null,
+          modifier = Modifier.size(16.dp),
+        )
+      },
+      modifier = Modifier.heightIn(min = 48.dp).testTag("ai_mode_plan"),
+    ) {
+      Text(
+        text = stringResource(R.string.ai_mode_plan),
+        style = MaterialTheme.typography.labelLarge,
+        maxLines = 1,
+      )
+    }
+    SegmentedButton(
+      selected = mode == AiMode.CHAT,
+      onClick = { onModeSelected(AiMode.CHAT) },
+      shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+      colors = colors,
+      icon = {
+        Icon(
+          imageVector = Icons.Rounded.ChatBubbleOutline,
+          contentDescription = null,
+          modifier = Modifier.size(16.dp),
+        )
+      },
+      modifier = Modifier.heightIn(min = 48.dp).testTag("ai_mode_chat"),
+    ) {
+      Text(
+        text = stringResource(R.string.ai_mode_chat),
+        style = MaterialTheme.typography.labelLarge,
+        maxLines = 1,
+      )
+    }
+  }
+}
+
+@Composable
 private fun ChatInputBar(
+  mode: AiMode,
   value: String,
-  isPlanning: Boolean,
+  isBusy: Boolean,
   onValueChange: (String) -> Unit,
   onVoiceClick: () -> Unit,
   onSend: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  val canSend = value.isNotBlank() && !isPlanning
-  val canUseVoice = !isPlanning
+  val canSend = value.isNotBlank() && !isBusy
+  val canUseVoice = !isBusy
+  val placeholderRes =
+    if (mode == AiMode.CHAT) R.string.ai_chat_mode_placeholder else R.string.ai_chat_placeholder
 
   Surface(
     shape = RoundedCornerShape(28.dp),
@@ -494,7 +640,7 @@ private fun ChatInputBar(
       ) {
         if (value.isEmpty()) {
           Text(
-            text = stringResource(R.string.ai_chat_placeholder),
+            text = stringResource(placeholderRes),
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
             maxLines = 1,
@@ -561,7 +707,7 @@ private fun ChatInputBar(
           modifier = Modifier.size(44.dp),
         ) {
           Box(contentAlignment = Alignment.Center) {
-            if (isPlanning) {
+            if (isBusy) {
               CircularProgressIndicator(
                 modifier = Modifier.size(18.dp),
                 strokeWidth = 2.dp,

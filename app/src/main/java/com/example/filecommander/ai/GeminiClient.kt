@@ -97,6 +97,122 @@ class GeminiClient(
   }
 
   /**
+   * Sends a read-only conversational request grounded in [contextJson].
+   *
+   * Injects the folder metadata context as a priming user/model turn pair, keeps at most the last
+   * [MAX_CHAT_HISTORY_TURNS] turns from [history], and ends with [userMessage].
+   */
+  suspend fun chat(
+    history: List<ChatTurn>,
+    contextJson: String,
+    userMessage: String,
+  ): Result<String> {
+    val trimmedHistory = history.takeLast(MAX_CHAT_HISTORY_TURNS)
+    val payload = buildJsonObject {
+      put(
+        "systemInstruction",
+        buildJsonObject {
+          put(
+            "parts",
+            buildJsonArray { add(buildJsonObject { put("text", CHAT_SYSTEM_PROMPT) }) },
+          )
+        },
+      )
+      put(
+        "contents",
+        buildJsonArray {
+          add(
+            buildJsonObject {
+              put("role", "user")
+              put(
+                "parts",
+                buildJsonArray {
+                  add(buildJsonObject { put("text", "Folder context JSON:\n$contextJson") })
+                },
+              )
+            }
+          )
+          add(
+            buildJsonObject {
+              put("role", "model")
+              put(
+                "parts",
+                buildJsonArray { add(buildJsonObject { put("text", CHAT_CONTEXT_ACK) }) },
+              )
+            }
+          )
+          trimmedHistory.forEach { turn ->
+            add(
+              buildJsonObject {
+                put("role", if (turn.role == ChatRole.USER) "user" else "model")
+                put("parts", buildJsonArray { add(buildJsonObject { put("text", turn.text) }) })
+              }
+            )
+          }
+          add(
+            buildJsonObject {
+              put("role", "user")
+              put(
+                "parts",
+                buildJsonArray { add(buildJsonObject { put("text", userMessage) }) },
+              )
+            }
+          )
+        },
+      )
+      put(
+        "generationConfig",
+        buildJsonObject {
+          put("temperature", CHAT_TEMPERATURE)
+        },
+      )
+    }
+
+    return executeGenerateContent(payload)
+  }
+
+  /**
+   * Sends a plain-text multi-turn chat request using the configured API key and model.
+   */
+  suspend fun generateChatText(
+    systemPrompt: String,
+    history: List<ChatTurn>,
+  ): Result<String> {
+    val payload = buildJsonObject {
+      put(
+        "systemInstruction",
+        buildJsonObject {
+          put(
+            "parts",
+            buildJsonArray { add(buildJsonObject { put("text", systemPrompt) }) },
+          )
+        },
+      )
+      put(
+        "contents",
+        buildJsonArray {
+          history.forEach { turn ->
+            add(
+              buildJsonObject {
+                put("role", if (turn.role == ChatRole.USER) "user" else "model")
+                put("parts", buildJsonArray { add(buildJsonObject { put("text", turn.text) }) })
+              }
+            )
+          }
+        },
+      )
+      put(
+        "generationConfig",
+        buildJsonObject {
+          put("temperature", DEFAULT_TEMPERATURE)
+        },
+      )
+    }
+
+    return executeGenerateContent(payload)
+  }
+
+  /**
    * Sends a minimal plain-text request asking Gemini to reply with `OK` and verifies the response.
    */
   suspend fun testConnection(): Result<String> {
@@ -239,14 +355,17 @@ class GeminiClient(
       return CallOutcome.Failure(ERROR_EMPTY_CANDIDATES)
     }
 
-    val firstPart = parts[0] as? JsonObject ?: return CallOutcome.Failure(ERROR_EMPTY_CANDIDATES)
-    val textElement: JsonElement? = firstPart["text"]
-    val text = (textElement as? JsonPrimitive)?.contentOrNull
+    val combinedText =
+      parts.mapNotNull { part ->
+        val obj = part as? JsonObject ?: return@mapNotNull null
+        val textElement: JsonElement? = obj["text"]
+        (textElement as? JsonPrimitive)?.contentOrNull
+      }.joinToString("")
 
-    return if (text.isNullOrBlank()) {
+    return if (combinedText.isBlank()) {
       CallOutcome.Failure(ERROR_EMPTY_CANDIDATES)
     } else {
-      CallOutcome.Success(sanitizeMessage(text, apiKey) ?: text)
+      CallOutcome.Success(sanitizeMessage(combinedText, apiKey) ?: combinedText)
     }
   }
 
@@ -287,6 +406,20 @@ class GeminiClient(
     const val GEMINI_HOST = "generativelanguage.googleapis.com"
     const val TEST_PROMPT = "Reply with the single word OK"
     const val DEFAULT_TEMPERATURE = 0.2
+    const val CHAT_TEMPERATURE = 0.4
+    const val MAX_CHAT_HISTORY_TURNS = 8
+    const val CHAT_CONTEXT_ACK = "Context loaded."
+    const val CHAT_SYSTEM_PROMPT =
+      "You are a read-only file assistant inside File Commander. " +
+        "You only have access to folder metadata (file names, relative paths, sizes, modified dates, counts, and read-only folderCaptions explaining existing folders) — never file contents. " +
+        "Reply in brief, practical plain text. Use short bullet lines starting with '- ' when listing files. " +
+        "For questions about what files exist, summarize counts and notable names. " +
+        "For questions about what is taking space, use largestFiles and extension totals. " +
+        "You may reference folderCaptions when explaining what existing folders are for, but never edit them. " +
+        "Never pretend to move, rename, delete, organize, or apply rules, and never output a JSON plan. " +
+        "If the user's message asks to move, rename, delete, trash, organize, sort, or apply rules, briefly explain that making changes requires Plan mode and end the reply with nothing extra in text (the app will detect it). " +
+        "Never invent filenames that are not in the provided metadata. " +
+        "If truncated is true or sampleNote indicates omissions, acknowledge that honestly."
     const val CONNECT_TIMEOUT_SECONDS = 15L
     const val READ_TIMEOUT_SECONDS = 60L
     const val SERVER_ERROR_RETRY_DELAY_MS = 2_000L

@@ -439,6 +439,15 @@
     <string name="ai_chat_voice_prompt">Describe how to organize these files…</string>
     <string name="ai_chat_voice_unavailable">Speech recognition is not available on this device</string>
     <string name="ai_chat_voice_no_speech">No speech recognized</string>
+    <string name="ai_mode_plan">Plan</string>
+    <string name="ai_mode_chat">Chat</string>
+    <string name="ai_chat_mode_placeholder">Ask about this folder… (e.g. what files are here, what\'s taking space)</string>
+    <string name="ai_chat_mode_empty_hint">Ask anything about the files in this folder</string>
+    <string name="ai_chat_thinking">Thinking…</string>
+    <string name="cd_reset_chat_context">Reset chat context</string>
+    <string name="ai_chat_create_plan">Create plan for this</string>
+    <string name="ai_chat_context_status">%1$d files • %2$s MB • %3$d types</string>
+    <string name="ai_chat_context_idle">Read-only • scans folder on first message</string>
 
     <!-- About / Hub Tab -->
     <string name="nav_about">About</string>

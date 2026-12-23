@@ -272,4 +272,79 @@ class GeminiClientTest {
     assertEquals("Reply with the single word OK", sentText)
     assertTrue(result.isFailure)
   }
+
+  @Test
+  fun `chat injects context pair, caps history to last 8 turns, uses temp 0_4, and joins parts`() =
+    runTest {
+      val repo = FakeAiSettingsRepository()
+      var capturedBody = ""
+      val client =
+        clientWithHandler(repo) { _, _, body ->
+          capturedBody = body
+          200 to
+            """
+            {
+              "candidates": [
+                {
+                  "content": {
+                    "parts": [
+                      { "text": "Hello " },
+                      { "text": "from multiple parts." }
+                    ]
+                  }
+                }
+              ]
+            }
+            """.trimIndent()
+        }
+
+      val history =
+        (1..10).map { i ->
+          ChatTurn(if (i % 2 == 1) ChatRole.USER else ChatRole.MODEL, "turn-$i")
+        }
+
+      val result =
+        client.chat(
+          history = history,
+          contextJson = """{"folder":"Download","totalFiles":5}""",
+          userMessage = "What is largest?",
+        )
+
+      assertTrue(result.isSuccess)
+      assertEquals("Hello from multiple parts.", result.getOrNull())
+
+      val parsed = Json.parseToJsonElement(capturedBody).jsonObject
+      val config = parsed["generationConfig"]!!.jsonObject
+      assertEquals(0.4, config["temperature"]!!.jsonPrimitive.double, 0.0001)
+      assertTrue(config["responseMimeType"] == null)
+      assertTrue(config["responseSchema"] == null)
+
+      val contents = parsed["contents"]!!.jsonArray
+      // 2 priming turns + 8 history turns + 1 latest user turn = 11
+      assertEquals(11, contents.size)
+      assertEquals("user", contents[0].jsonObject["role"]!!.jsonPrimitive.content)
+      assertTrue(
+        contents[0].jsonObject["parts"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+          .contains("Folder context JSON:")
+      )
+      assertEquals("model", contents[1].jsonObject["role"]!!.jsonPrimitive.content)
+      assertEquals(
+        "Context loaded.",
+        contents[1].jsonObject["parts"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content,
+      )
+      // Oldest turns 1 & 2 dropped; turn-3 is first kept history turn
+      assertEquals(
+        "turn-3",
+        contents[2].jsonObject["parts"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content,
+      )
+      assertEquals(
+        "turn-10",
+        contents[9].jsonObject["parts"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content,
+      )
+      assertEquals(
+        "What is largest?",
+        contents[10].jsonObject["parts"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content,
+      )
+    }
 }
+
