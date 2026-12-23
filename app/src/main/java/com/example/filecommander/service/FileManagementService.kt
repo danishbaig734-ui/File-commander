@@ -28,6 +28,8 @@ import com.example.filecommander.engine.FailedFileDetail
 import com.example.filecommander.engine.FileResult
 import com.example.filecommander.engine.compileRule
 import com.example.filecommander.engine.execute
+import com.example.filecommander.engine.ops.OpExecutor
+import com.example.filecommander.engine.ops.OpSummary
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -47,9 +49,13 @@ class FileManagementService : Service() {
 
   private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val cancelRequested = AtomicBoolean(false)
+  private val aiCancelRequested = AtomicBoolean(false)
 
   @Volatile private var executionJob: Job? = null
+  @Volatile private var aiJob: Job? = null
+  @Volatile private var activeAiRunId: String? = null
   private var wakeLock: PowerManager.WakeLock? = null
+  private var aiWakeLock: PowerManager.WakeLock? = null
 
   override fun onCreate() {
     super.onCreate()
@@ -58,15 +64,34 @@ class FileManagementService : Service() {
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-    if (intent?.action == ACTION_CANCEL) {
-      cancelRequested.set(true)
-      if (executionJob?.isActive != true) {
-        stopSelf()
+    when (intent?.action) {
+      ACTION_CANCEL -> {
+        cancelRequested.set(true)
+        if (executionJob?.isActive != true && aiJob?.isActive != true) {
+          stopSelf()
+        }
+        return START_NOT_STICKY
       }
-      return START_NOT_STICKY
+
+      ACTION_CANCEL_AI -> {
+        val targetRunId = intent.getStringExtra(EXTRA_RUN_ID)
+        if (targetRunId.isNullOrBlank() || targetRunId == activeAiRunId) {
+          aiCancelRequested.set(true)
+        }
+        if (aiJob?.isActive != true && executionJob?.isActive != true) {
+          stopSelf()
+        }
+        return START_NOT_STICKY
+      }
+
+      ACTION_AI_APPLY -> {
+        val runId = intent.getStringExtra(EXTRA_RUN_ID).orEmpty()
+        handleAiApply(runId, startId)
+        return START_NOT_STICKY
+      }
     }
 
-    // Ignore duplicate start commands while a run is already active.
+    // Ignore duplicate start commands while a main run is already active.
     if (executionJob?.isActive == true) {
       return START_NOT_STICKY
     }
@@ -188,21 +213,156 @@ class FileManagementService : Service() {
         } finally {
           releaseWakeLock()
           executionJob = null
-          ServiceCompat.stopForeground(
-            this@FileManagementService,
-            ServiceCompat.STOP_FOREGROUND_REMOVE,
-          )
-          stopSelf(startId)
+          if (aiJob?.isActive != true) {
+            ServiceCompat.stopForeground(
+              this@FileManagementService,
+              ServiceCompat.STOP_FOREGROUND_REMOVE,
+            )
+            stopSelf(startId)
+          }
         }
       }
 
     return START_NOT_STICKY
   }
 
+  private fun handleAiApply(runId: String, startId: Int) {
+    if (aiJob?.isActive == true) {
+      return
+    }
+    val ops = AiPlanHolder.get(runId)
+    if (runId.isBlank() || ops.isNullOrEmpty()) {
+      AiApplyTracker.state.value = AiApplyState.Error("No AI actions found to apply.")
+      if (executionJob?.isActive != true) {
+        stopSelf(startId)
+      }
+      return
+    }
+
+    aiCancelRequested.set(false)
+    activeAiRunId = runId
+
+    val initialState =
+      AiApplyState.Running(
+        runId = runId,
+        total = ops.size,
+        done = 0,
+        currentFile = getString(R.string.notification_ai_apply_moving),
+        moved = 0,
+        renamed = 0,
+        trashed = 0,
+        skipped = 0,
+        failed = 0,
+        foldersDeleted = 0,
+      )
+
+    val foregroundServiceType =
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+      } else {
+        0
+      }
+
+    if (executionJob?.isActive != true) {
+      ServiceCompat.startForeground(
+        this,
+        AI_PROGRESS_NOTIFICATION_ID,
+        buildAiProgressNotification(initialState),
+        foregroundServiceType,
+      )
+    } else {
+      notifySafely(AI_PROGRESS_NOTIFICATION_ID, buildAiProgressNotification(initialState))
+    }
+
+    AiApplyTracker.state.value = initialState
+    acquireAiWakeLock()
+
+    aiJob =
+      serviceScope.launch {
+        try {
+          val summary =
+            OpExecutor.execute(
+              ops = ops,
+              onProgress = { progress ->
+                if (
+                  progress.done == 1 ||
+                    progress.done == progress.total ||
+                    progress.done % AI_PROGRESS_THROTTLE == 0
+                ) {
+                  val runningState =
+                    AiApplyState.Running(
+                      runId = runId,
+                      total = progress.total,
+                      done = progress.done,
+                      currentFile = progress.currentFile,
+                      moved = progress.moved,
+                      renamed = progress.renamed,
+                      trashed = progress.trashed,
+                      skipped = progress.skipped,
+                      failed = progress.failed,
+                      foldersDeleted = progress.foldersDeleted,
+                    )
+                  AiApplyTracker.state.value = runningState
+                  notifySafely(
+                    AI_PROGRESS_NOTIFICATION_ID,
+                    buildAiProgressNotification(runningState),
+                  )
+                }
+              },
+              isCancelled = { aiCancelRequested.get() },
+            )
+          AiApplyTracker.state.value = AiApplyState.Finished(runId = runId, summary = summary)
+          notifySafely(AI_RESULT_NOTIFICATION_ID, buildAiCompletionNotification(summary))
+        } catch (ce: CancellationException) {
+          val current = AiApplyTracker.state.value
+          if (current is AiApplyState.Running) {
+            AiApplyTracker.state.value =
+              AiApplyState.Finished(
+                runId = runId,
+                summary =
+                  OpSummary(
+                    total = current.total,
+                    moved = current.moved,
+                    renamed = current.renamed,
+                    trashed = current.trashed,
+                    skipped = current.skipped,
+                    failed = current.failed,
+                    foldersDeleted = current.foldersDeleted,
+                    cancelled = true,
+                    durationMs = 0L,
+                    failures = emptyList(),
+                  ),
+              )
+          }
+          throw ce
+        } catch (t: Throwable) {
+          val message =
+            t.message?.takeIf { it.isNotBlank() } ?: getString(R.string.engine_error_default)
+          AiApplyTracker.state.value = AiApplyState.Error(message)
+          notifySafely(AI_RESULT_NOTIFICATION_ID, buildErrorNotification(message))
+        } finally {
+          releaseAiWakeLock()
+          AiPlanHolder.remove(runId)
+          activeAiRunId = null
+          aiJob = null
+          NotificationManagerCompat.from(this@FileManagementService).cancel(AI_PROGRESS_NOTIFICATION_ID)
+          if (executionJob?.isActive != true) {
+            ServiceCompat.stopForeground(
+              this@FileManagementService,
+              ServiceCompat.STOP_FOREGROUND_REMOVE,
+            )
+            stopSelf(startId)
+          }
+        }
+      }
+  }
+
   override fun onDestroy() {
     cancelRequested.set(true)
+    aiCancelRequested.set(true)
     serviceScope.cancel()
     releaseWakeLock()
+    releaseAiWakeLock()
     super.onDestroy()
   }
 
@@ -229,6 +389,27 @@ class FileManagementService : Service() {
     }
   }
 
+  private fun acquireAiWakeLock() {
+    val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
+    val lock =
+      aiWakeLock
+        ?: powerManager
+          .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, AI_WAKE_LOCK_TAG)
+          .apply { setReferenceCounted(false) }
+          .also { aiWakeLock = it }
+
+    if (!lock.isHeld) {
+      lock.acquire(WAKE_LOCK_TIMEOUT_MS)
+    }
+  }
+
+  private fun releaseAiWakeLock() {
+    val lock = aiWakeLock ?: return
+    if (lock.isHeld) {
+      lock.release()
+    }
+  }
+
   private fun createNotificationChannels() {
     val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
@@ -242,6 +423,16 @@ class FileManagementService : Service() {
         setShowBadge(false)
       }
 
+    val aiApplyChannel =
+      NotificationChannel(
+        CHANNEL_AI_APPLY,
+        getString(R.string.notification_channel_ai_apply_name),
+        NotificationManager.IMPORTANCE_LOW,
+      ).apply {
+        description = getString(R.string.notification_channel_ai_apply_desc)
+        setShowBadge(false)
+      }
+
     val resultsChannel =
       NotificationChannel(
         CHANNEL_RESULTS,
@@ -250,6 +441,7 @@ class FileManagementService : Service() {
       ).apply { description = getString(R.string.notification_channel_results_desc) }
 
     notificationManager.createNotificationChannel(progressChannel)
+    notificationManager.createNotificationChannel(aiApplyChannel)
     notificationManager.createNotificationChannel(resultsChannel)
   }
 
@@ -369,21 +561,95 @@ class FileManagementService : Service() {
   private fun formatTruncatedText(raw: String, maxChars: Int = 80): String =
     if (raw.length <= maxChars) raw else raw.take(maxChars - 1) + "…"
 
+  private fun buildAiProgressNotification(state: AiApplyState.Running): Notification {
+    val contentText =
+      if (state.done == 0 || state.currentFile.isBlank()) {
+        getString(R.string.notification_ai_apply_moving)
+      } else {
+        formatTruncatedText(state.currentFile)
+      }
+    return NotificationCompat.Builder(this, CHANNEL_AI_APPLY)
+      .setSmallIcon(R.drawable.ic_stat_file_commander)
+      .setContentTitle(getString(R.string.notification_ai_apply_title))
+      .setContentText(contentText)
+      .setSubText(if (state.total > 0) "${state.done}/${state.total}" else null)
+      .setProgress(state.total.coerceAtLeast(0), state.done.coerceAtLeast(0), state.total == 0)
+      .setOngoing(true)
+      .setOnlyAlertOnce(true)
+      .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+      .setPriority(NotificationCompat.PRIORITY_LOW)
+      .setContentIntent(createMainActivityPendingIntent())
+      .addAction(
+        0,
+        getString(R.string.notification_action_cancel),
+        createCancelAiPendingIntent(state.runId),
+      )
+      .build()
+  }
+
+  private fun buildAiCompletionNotification(summary: OpSummary): Notification {
+    val title =
+      if (summary.cancelled) {
+        getString(R.string.notification_ai_apply_cancelled_title)
+      } else {
+        getString(R.string.notification_ai_apply_complete_title)
+      }
+    val text =
+      getString(
+        R.string.notification_ai_apply_summary,
+        summary.moved,
+        summary.renamed,
+        summary.trashed,
+        summary.failed,
+      )
+    return NotificationCompat.Builder(this, CHANNEL_RESULTS)
+      .setSmallIcon(R.drawable.ic_stat_file_commander)
+      .setContentTitle(title)
+      .setContentText(text)
+      .setAutoCancel(true)
+      .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+      .setContentIntent(createMainActivityPendingIntent())
+      .build()
+  }
+
+  private fun createCancelAiPendingIntent(runId: String): PendingIntent {
+    val cancelIntent =
+      Intent(this, FileManagementService::class.java).apply {
+        action = ACTION_CANCEL_AI
+        putExtra(EXTRA_RUN_ID, runId)
+      }
+    return PendingIntent.getService(
+      this,
+      REQUEST_CANCEL_AI,
+      cancelIntent,
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+  }
+
   companion object {
     const val CHANNEL_PROGRESS = "file_commander_progress"
+    const val CHANNEL_AI_APPLY = "ai_apply"
     const val CHANNEL_RESULTS = "results"
 
     const val ACTION_START = "com.example.filecommander.action.START_EXECUTION"
     const val ACTION_CANCEL = "com.example.filecommander.action.CANCEL_EXECUTION"
+    const val ACTION_AI_APPLY = "com.example.filecommander.action.AI_APPLY"
+    const val ACTION_CANCEL_AI = "com.example.filecommander.action.CANCEL_AI"
+    const val EXTRA_RUN_ID = "extra_run_id"
 
     private const val PROGRESS_NOTIFICATION_ID = 1001
     private const val RESULT_NOTIFICATION_ID = 1002
+    private const val AI_PROGRESS_NOTIFICATION_ID = 1003
+    private const val AI_RESULT_NOTIFICATION_ID = 1004
     private const val REQUEST_OPEN_APP = 2001
     private const val REQUEST_CANCEL = 2002
+    private const val REQUEST_CANCEL_AI = 2003
 
     private const val WAKE_LOCK_TAG = "filecommander:run"
+    private const val AI_WAKE_LOCK_TAG = "filecommander:ai_apply"
     private const val WAKE_LOCK_TIMEOUT_MS = 30L * 60L * 1000L
     private const val MAX_CAPTURED_FAILURES = 100
+    private const val AI_PROGRESS_THROTTLE = 25
 
     /** Starts [FileManagementService] in the foreground to run all enabled rules. */
     fun start(context: Context) {
@@ -399,6 +665,30 @@ class FileManagementService : Service() {
         context.startService(intent)
       } catch (_: IllegalStateException) {
         // Service is not running or cannot be started in background; nothing to cancel.
+      }
+    }
+
+    /** Starts [FileManagementService] in the foreground to apply queued AI ops for [runId]. */
+    fun startAiApply(context: Context, runId: String) {
+      val intent =
+        Intent(context, FileManagementService::class.java).apply {
+          action = ACTION_AI_APPLY
+          putExtra(EXTRA_RUN_ID, runId)
+        }
+      ContextCompat.startForegroundService(context, intent)
+    }
+
+    /** Signals an active AI apply run to stop cleanly and still flush its trash manifest. */
+    fun cancelAiApply(context: Context, runId: String) {
+      val intent =
+        Intent(context, FileManagementService::class.java).apply {
+          action = ACTION_CANCEL_AI
+          putExtra(EXTRA_RUN_ID, runId)
+        }
+      try {
+        context.startService(intent)
+      } catch (_: IllegalStateException) {
+        // Service is not running or cannot be started in background.
       }
     }
   }

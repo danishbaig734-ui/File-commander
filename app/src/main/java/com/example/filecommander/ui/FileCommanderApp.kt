@@ -39,8 +39,13 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.filecommander.data.ServiceLocator
 import com.example.filecommander.permissions.PermissionState
+import com.example.filecommander.ui.ai.AiOrganizeScreen
 import com.example.filecommander.ui.ai.AiSettingsScreen
+import com.example.filecommander.ui.ai.apply.AiApplyProgressScreen
+import com.example.filecommander.ui.ai.review.PlanReviewScreen
+import com.example.filecommander.ui.ai.trash.TrashScreen
 import com.example.filecommander.ui.editor.RuleEditorScreen
 import com.example.filecommander.ui.home.HomeScreen
 import com.example.filecommander.ui.home.HomeViewModel
@@ -202,6 +207,60 @@ fun FileCommanderApp(
             val ruleId = backStackEntry.arguments?.getString(AppRoutes.ARG_RULE_ID)
             RuleEditorScreen(
               ruleId = ruleId,
+              onNavigateBack = { navController.popBackStack() },
+            )
+          }
+          composable(AppRoutes.AI) {
+            AiOrganizeScreen(
+              onOpenSettings = { navController.navigate(AppRoutes.AI_SETTINGS) },
+              onOpenTrash = { rootPath ->
+                navController.navigate(AppRoutes.trashRoute(rootPath))
+              },
+              onNavigateToReview = { navController.navigate(AppRoutes.AI_REVIEW) },
+            )
+          }
+          composable(AppRoutes.AI_REVIEW) {
+            PlanReviewScreen(
+              onNavigateBack = { navController.popBackStack() },
+              onNavigateToApply = {
+                navController.navigate(AppRoutes.AI_APPLY) {
+                  popUpTo(AppRoutes.AI_REVIEW) { inclusive = true }
+                }
+              },
+            )
+          }
+          composable(AppRoutes.AI_APPLY) {
+            AiApplyProgressScreen(
+              onDone = {
+                navController.popBackStack(AppRoutes.AI, inclusive = false)
+              },
+              onOpenTrash = {
+                val rootPath =
+                  ServiceLocator.aiPlanSessionHolder.current.value?.plan?.root?.toAbsolutePath()?.toString()
+                if (!rootPath.isNullOrBlank()) {
+                  navController.navigate(AppRoutes.trashRoute(rootPath)) {
+                    popUpTo(AppRoutes.AI_APPLY) { inclusive = true }
+                  }
+                } else {
+                  navController.popBackStack(AppRoutes.AI, inclusive = false)
+                }
+              },
+            )
+          }
+          composable(
+            route = AppRoutes.AI_TRASH,
+            arguments =
+              listOf(
+                navArgument(AppRoutes.ARG_TRASH_ROOT) {
+                  type = NavType.StringType
+                  defaultValue = ""
+                }
+              ),
+          ) { backStackEntry ->
+            val rootArg = backStackEntry.arguments?.getString(AppRoutes.ARG_TRASH_ROOT).orEmpty()
+            val decodedRoot = android.net.Uri.decode(rootArg)
+            TrashScreen(
+              rootPath = decodedRoot,
               onNavigateBack = { navController.popBackStack() },
             )
           }

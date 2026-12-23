@@ -80,6 +80,8 @@ import kotlinx.coroutines.withContext
 fun FolderPickerDialog(
   title: String,
   initialPath: String? = null,
+  rootPath: String? = null,
+  allowSelectingRoot: Boolean = true,
   onDismiss: () -> Unit,
   onFolderSelected: (String) -> Unit,
 ) {
@@ -93,11 +95,23 @@ fun FolderPickerDialog(
     }
   }
 
-  val rootDir = remember { Environment.getExternalStorageDirectory() }
-  var currentDir by remember(initialPath) {
-    val candidate = initialPath?.takeIf { it.isNotBlank() }?.let { File(it) }
+  val rootDir = remember(rootPath) {
+    val constrained = rootPath?.takeIf { it.isNotBlank() }?.let { File(it) }
+    if (constrained != null && constrained.exists() && constrained.isDirectory) {
+      constrained.canonicalFile
+    } else {
+      Environment.getExternalStorageDirectory().canonicalFile
+    }
+  }
+  var currentDir by remember(initialPath, rootDir) {
+    val candidate = initialPath?.takeIf { it.isNotBlank() }?.let { runCatching { File(it).canonicalFile }.getOrNull() }
     val valid =
-      if (candidate != null && candidate.exists() && candidate.isDirectory) {
+      if (
+        candidate != null &&
+          candidate.exists() &&
+          candidate.isDirectory &&
+          isSameOrChild(candidate, rootDir)
+      ) {
         candidate
       } else {
         rootDir
@@ -137,7 +151,10 @@ fun FolderPickerDialog(
   }
 
   val breadcrumbs = remember(currentDir, rootDir) { buildBreadcrumbs(currentDir, rootDir) }
-  val canGoUp = currentDir.absolutePath != rootDir.absolutePath && currentDir.parentFile != null
+  val canGoUp =
+    currentDir.absolutePath != rootDir.absolutePath &&
+      currentDir.parentFile?.let { isSameOrChild(it, rootDir) } == true
+  val canSelectCurrent = allowSelectingRoot || currentDir.absolutePath != rootDir.absolutePath
 
   Dialog(
     onDismissRequest = onDismiss,
@@ -202,6 +219,7 @@ fun FolderPickerDialog(
               )
               Button(
                 onClick = { onFolderSelected(currentDir.absolutePath) },
+                enabled = canSelectCurrent,
                 modifier =
                   Modifier.fillMaxWidth().heightIn(min = 50.dp).testTag("folder_picker_select"),
                 shape = RoundedCornerShape(14.dp),
@@ -241,7 +259,11 @@ fun FolderPickerDialog(
               val isCurrent = index == breadcrumbs.lastIndex
               val label =
                 if (dir.absolutePath == rootDir.absolutePath) {
-                  stringResource(R.string.folder_picker_storage_root)
+                  if (rootPath != null) {
+                    dir.name.ifEmpty { stringResource(R.string.folder_picker_storage_root) }
+                  } else {
+                    stringResource(R.string.folder_picker_storage_root)
+                  }
                 } else {
                   dir.name.ifEmpty { dir.absolutePath }
                 }
@@ -365,6 +387,12 @@ private fun PickerMessageState(
       textAlign = TextAlign.Center,
     )
   }
+}
+
+private fun isSameOrChild(candidate: File, root: File): Boolean {
+  val rootPath = root.toPath().toAbsolutePath().normalize()
+  val candidatePath = candidate.toPath().toAbsolutePath().normalize()
+  return candidatePath.startsWith(rootPath)
 }
 
 private fun buildBreadcrumbs(current: File, root: File): List<File> {

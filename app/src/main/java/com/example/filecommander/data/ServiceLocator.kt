@@ -2,8 +2,11 @@ package com.example.filecommander.data
 
 import android.content.Context
 import com.example.filecommander.ai.AiSettingsRepository
+import com.example.filecommander.ai.AiUiPreferences
 import com.example.filecommander.ai.DataStoreAiSettingsRepository
+import com.example.filecommander.ai.DataStoreAiUiPreferences
 import com.example.filecommander.ai.GeminiClient
+import com.example.filecommander.ai.plan.AiPlanSessionHolder
 
 /**
  * Lightweight dependency holder exposing app-wide data singletons backed by Application context.
@@ -13,7 +16,9 @@ object ServiceLocator {
   @Volatile private var repositoryInstance: RuleRepository? = null
   @Volatile private var appPreferencesInstance: AppPreferences? = null
   @Volatile private var aiSettingsRepositoryInstance: AiSettingsRepository? = null
+  @Volatile private var aiUiPreferencesInstance: AiUiPreferences? = null
   @Volatile private var geminiClientInstance: GeminiClient? = null
+  @Volatile private var aiPlanSessionHolderInstance: AiPlanSessionHolder? = null
 
   /**
    * Initializes the locator with an Application context. Safe to call multiple times.
@@ -65,6 +70,18 @@ object ServiceLocator {
             }
         }
 
+  /** Singleton [AiUiPreferences] backed by the Application-scoped `"ai_ui"` DataStore. */
+  val aiUiPreferences: AiUiPreferences
+    get() =
+      aiUiPreferencesInstance
+        ?: synchronized(this) {
+          aiUiPreferencesInstance
+            ?: run {
+              val context = requireAppContext()
+              DataStoreAiUiPreferences(context).also { aiUiPreferencesInstance = it }
+            }
+        }
+
   /** Singleton [GeminiClient] backed by [aiSettingsRepository] and shared OkHttpClient. */
   val geminiClient: GeminiClient
     get() =
@@ -74,6 +91,15 @@ object ServiceLocator {
             ?: GeminiClient(settingsRepository = aiSettingsRepository).also {
               geminiClientInstance = it
             }
+        }
+
+  /** In-memory holder transferring [com.example.filecommander.ai.plan.AiPlan] into Plan Review. */
+  val aiPlanSessionHolder: AiPlanSessionHolder
+    get() =
+      aiPlanSessionHolderInstance
+        ?: synchronized(this) {
+          aiPlanSessionHolderInstance
+            ?: AiPlanSessionHolder().also { aiPlanSessionHolderInstance = it }
         }
 
   private fun requireAppContext(): Context =
@@ -87,7 +113,9 @@ object ServiceLocator {
       repositoryInstance = null
       appPreferencesInstance = null
       aiSettingsRepositoryInstance = null
+      aiUiPreferencesInstance = null
       geminiClientInstance = null
+      aiPlanSessionHolderInstance = null
       appContext = null
     }
   }
