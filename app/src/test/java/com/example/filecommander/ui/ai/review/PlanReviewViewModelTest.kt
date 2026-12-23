@@ -74,7 +74,7 @@ class PlanReviewViewModelTest {
     val root = tempFolder.newFolder("Downloads").toPath()
     val holder = AiPlanSessionHolder()
     holder.setSession(buildSession(root))
-    val vm = PlanReviewViewModel(holder, Planner { _, _, _ -> Result.failure(Exception("unused")) })
+    val vm = PlanReviewViewModel(holder, Planner { _, _, _ -> Result.failure(Exception("unused")) }, testDispatcher)
 
     val initial = vm.uiState.value
     assertEquals(1, initial.moveCount)
@@ -113,7 +113,7 @@ class PlanReviewViewModelTest {
     val root = tempFolder.newFolder("WarnRoot").toPath()
     val holder = AiPlanSessionHolder()
     holder.setSession(buildSession(root))
-    val vm = PlanReviewViewModel(holder, Planner { _, _, _ -> Result.failure(Exception("unused")) })
+    val vm = PlanReviewViewModel(holder, Planner { _, _, _ -> Result.failure(Exception("unused")) }, testDispatcher)
 
     vm.removeFolderChip("Documents/Marksheets")
 
@@ -128,7 +128,7 @@ class PlanReviewViewModelTest {
     val outside = tempFolder.newFolder("Outside").toPath()
     val holder = AiPlanSessionHolder()
     holder.setSession(buildSession(root))
-    val vm = PlanReviewViewModel(holder, Planner { _, _, _ -> Result.failure(Exception("unused")) })
+    val vm = PlanReviewViewModel(holder, Planner { _, _, _ -> Result.failure(Exception("unused")) }, testDispatcher)
 
     assertFalse(vm.setMoveDestination(1, "../../etc"))
     assertFalse(vm.setMoveDestination(1, "/abs/path"))
@@ -142,7 +142,7 @@ class PlanReviewViewModelTest {
     val root = tempFolder.newFolder("RenameRoot").toPath()
     val holder = AiPlanSessionHolder()
     holder.setSession(buildSession(root))
-    val vm = PlanReviewViewModel(holder, Planner { _, _, _ -> Result.failure(Exception("unused")) })
+    val vm = PlanReviewViewModel(holder, Planner { _, _, _ -> Result.failure(Exception("unused")) }, testDispatcher)
 
     assertTrue(vm.uiState.value.items[2]!!.extensionChanged)
     vm.setRenameBase(2, "Sunset: View?.png")
@@ -152,4 +152,112 @@ class PlanReviewViewModelTest {
     assertEquals(".jpg", updated.originalExtension)
     assertFalse(updated.extensionChanged)
   }
+
+  @Test
+  fun `storage destination outside selected root is accepted and captions persist`() =
+    kotlinx.coroutines.test.runTest {
+      val storage = tempFolder.newFolder("StorageVm").toPath().toAbsolutePath().normalize()
+      val root = storage.resolve("Download")
+      val pdfs = storage.resolve("PDFs")
+      java.nio.file.Files.createDirectories(root)
+      java.nio.file.Files.createDirectories(pdfs)
+
+      com.example.filecommander.util.PathTokens.setStorageRootForTest(storage)
+      try {
+        val holder = AiPlanSessionHolder()
+        holder.setSession(buildSession(root))
+        val vm = PlanReviewViewModel(holder, Planner { _, _, _ -> Result.failure(Exception("unused")) }, testDispatcher)
+
+        assertTrue(vm.setMoveDestinationAbsolute(1, pdfs.toString()))
+        assertEquals("{STORAGE}/PDFs", vm.uiState.value.items[1]!!.destRelative)
+
+        // Unsafe destinations rejected
+        assertFalse(vm.setMoveDestination(1, "{STORAGE}"))
+        assertFalse(vm.setMoveDestination(1, "{STORAGE}/Android/data/x"))
+        assertFalse(vm.setMoveDestination(1, "{STORAGE}/.filecommander_trash/x"))
+        assertFalse(vm.setMoveDestination(1, "{STORAGE}/.filecommander_folders.json"))
+
+        // Caption update stays in memory until Apply (persistFolderCaptions)
+        vm.updateFolderCaption("{STORAGE}/PDFs", "all saved pdf documents")
+        assertEquals("all saved pdf documents", vm.uiState.value.captionFor("{STORAGE}/PDFs"))
+        assertEquals(
+          null,
+          com.example.filecommander.util.FolderNoteStore.getCaption("{STORAGE}/PDFs"),
+        )
+        vm.persistFolderCaptions()
+
+        assertEquals(
+          "all saved pdf documents",
+          com.example.filecommander.util.FolderNoteStore.getCaption("{STORAGE}/PDFs"),
+        )
+
+        val moveOps =
+          vm.buildFileOps("run-1").filterIsInstance<com.example.filecommander.engine.ops.MoveOp>()
+        assertEquals(1, moveOps.size)
+        assertEquals(pdfs, moveOps.single().destDir)
+        assertEquals("{STORAGE}/PDFs", moveOps.single().rawDestination)
+      } finally {
+        com.example.filecommander.util.PathTokens.setStorageRootForTest(null)
+      }
+    }
+
+  @Test
+  fun `rule extraEntries and metadata are merged and preserved in MoveOp`() =
+    kotlinx.coroutines.test.runTest {
+      val storage = tempFolder.newFolder("RuleVmStorage").toPath().toAbsolutePath().normalize()
+      val root = storage.resolve("Download")
+      val otherSource = storage.resolve("Documents")
+      val pdfs = storage.resolve("PDFs")
+      java.nio.file.Files.createDirectories(root)
+      java.nio.file.Files.createDirectories(otherSource)
+      java.nio.file.Files.createDirectories(pdfs)
+      com.example.filecommander.util.PathTokens.setStorageRootForTest(storage)
+      try {
+        val extraEntry =
+          FileEntry(10, otherSource.resolve("tax.pdf"), "tax.pdf", 2048L, 0L)
+        val plan =
+          AiPlan(
+            root = root,
+            summary = "Rule applied",
+            folders = listOf("{STORAGE}/PDFs"),
+            folderCaptions = mapOf("{STORAGE}/PDFs" to "from rule: PDFs"),
+            rulesApplied = listOf("PDFs"),
+            extraEntries = listOf(extraEntry),
+            actions =
+              listOf(
+                PlanAction(
+                  fileId = 10,
+                  type = ActionType.MOVE,
+                  destRelative = "{STORAGE}/PDFs",
+                  reason = "Rule: PDFs",
+                  fromRuleName = "PDFs",
+                  conflictPolicy = com.example.filecommander.data.ConflictPolicy.SKIP,
+                  pruneBoundaryPath = otherSource.toString(),
+                )
+              ),
+            unrecognized = emptyList(),
+            unmentioned = emptyList(),
+            rejections = emptyList(),
+            failedBatches = emptyList(),
+          )
+        val holder = AiPlanSessionHolder()
+        holder.setSession(AiPlanSession(plan, emptyList(), "Apply PDFs", recursive = false))
+        val vm = PlanReviewViewModel(holder, Planner { _, _, _ -> Result.failure(Exception("unused")) }, testDispatcher)
+
+        val item = vm.uiState.value.items[10]!!
+        assertEquals("PDFs", item.fromRuleName)
+        assertEquals("from rule: PDFs", vm.uiState.value.captionFor("{STORAGE}/PDFs"))
+
+        val moveOp =
+          vm.buildFileOps("run-rule")
+            .filterIsInstance<com.example.filecommander.engine.ops.MoveOp>()
+            .single()
+        assertEquals(extraEntry.path, moveOp.source)
+        assertEquals(pdfs, moveOp.destDir)
+        assertEquals(com.example.filecommander.data.ConflictPolicy.SKIP, moveOp.conflictPolicy)
+        assertEquals(otherSource, moveOp.pruneBoundary)
+      } finally {
+        com.example.filecommander.util.PathTokens.setStorageRootForTest(null)
+      }
+    }
 }

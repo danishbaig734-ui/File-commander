@@ -82,7 +82,7 @@ object TrashManager {
   /** Returns the device external storage root (or test override in JVM unit tests). */
   fun getStorageRoot(): Path =
     testStorageRootOverride
-      ?: Environment.getExternalStorageDirectory().toPath().toAbsolutePath().normalize()
+      ?: com.example.filecommander.util.PathTokens.storageRoot()
 
   /**
    * Returns the unified global trash root:
@@ -90,15 +90,17 @@ object TrashManager {
    */
   fun getUnifiedTrashRoot(): Path =
     testTrashRootOverride
-      ?: Environment.getExternalStorageDirectory().toPath().resolve(TRASH_DIR_NAME).normalize()
+      ?: com.example.filecommander.util.PathTokens.unifiedTrashRoot()
 
   /** Safe variant that returns null if external storage root is unavailable in unit tests. */
   fun getStorageRootOrNull(): Path? =
-    runCatching { getStorageRoot().toAbsolutePath().normalize() }.getOrNull()
+    testStorageRootOverride
+      ?: com.example.filecommander.util.PathTokens.storageRootOrNull()
 
   /** Safe variant that returns null if external storage root is unavailable in unit tests. */
   fun getUnifiedTrashRootOrNull(): Path? =
-    runCatching { getUnifiedTrashRoot().toAbsolutePath().normalize() }.getOrNull()
+    testTrashRootOverride
+      ?: com.example.filecommander.util.PathTokens.unifiedTrashRootOrNull()
 
   /** Overrides storage/trash roots for isolated unit tests. Pass null to restore defaults. */
   internal fun setRootsForTest(
@@ -107,6 +109,7 @@ object TrashManager {
   ) {
     testStorageRootOverride = storageRoot?.toAbsolutePath()?.normalize()
     testTrashRootOverride = trashRoot?.toAbsolutePath()?.normalize()
+    com.example.filecommander.util.PathTokens.setStorageRootForTest(storageRoot)
   }
 
   /**

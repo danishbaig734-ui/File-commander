@@ -27,10 +27,12 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -49,6 +51,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -66,10 +69,14 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
+import com.example.filecommander.ai.plan.Validator
 import com.example.filecommander.service.AiPlanHolder
 import com.example.filecommander.service.FileManagementService
 import com.example.filecommander.ui.common.FolderPickerDialog
+import com.example.filecommander.util.PathTokens
+import java.nio.file.Files
 import java.util.UUID
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -82,9 +89,13 @@ fun PlanReviewScreen(
   val context = androidx.compose.ui.platform.LocalContext.current
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val snackbarHostState = remember { SnackbarHostState() }
+  val scope = rememberCoroutineScope()
 
   var folderPickerForFileId by remember { mutableStateOf<Int?>(null) }
   var renameDialogItem by remember { mutableStateOf<ReviewItem?>(null) }
+  var destDialogTarget by remember { mutableStateOf<Pair<Int, String>?>(null) }
+  var captionDialogDest by remember { mutableStateOf<String?>(null) }
+  var showCaptions by remember { mutableStateOf(true) }
   var skippedExpanded by remember { mutableStateOf(false) }
 
   val handleBack: () -> Unit = {
@@ -163,9 +174,12 @@ fun PlanReviewScreen(
                 val runId = UUID.randomUUID().toString()
                 val ops = viewModel.buildFileOps(runId)
                 if (ops.isNotEmpty()) {
-                  AiPlanHolder.put(runId, ops)
-                  FileManagementService.startAiApply(context, runId)
-                  onNavigateToApply()
+                  scope.launch {
+                    viewModel.persistFolderCaptions()
+                    AiPlanHolder.put(runId, ops)
+                    FileManagementService.startAiApply(context, runId)
+                    onNavigateToApply()
+                  }
                 }
               },
               enabled = count > 0,
@@ -228,8 +242,14 @@ fun PlanReviewScreen(
         // Folders to create chips
         item(key = "folders_to_create") {
           FoldersToCreateSection(
+            selectedRoot = uiState.root,
             folders = uiState.folders,
             removedFoldersStillUsed = uiState.removedFoldersStillUsed,
+            showCaptions = showCaptions,
+            showTagsToggle = groupedMoves.isEmpty(),
+            captionFor = uiState::captionFor,
+            onToggleCaptions = { showCaptions = !showCaptions },
+            onEditCaption = { folder -> captionDialogDest = folder },
             onRemoveFolder = viewModel::removeFolderChip,
           )
         }
@@ -237,13 +257,65 @@ fun PlanReviewScreen(
         // 1. Moves grouped by destination
         if (groupedMoves.isNotEmpty()) {
           item(key = "section_moves") {
-            SectionHeader(
-              title = stringResource(R.string.review_section_moves),
-              count = groupedMoves.values.sumOf { it.size },
-            )
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              SectionHeader(
+                title = stringResource(R.string.review_section_moves),
+                count = groupedMoves.values.sumOf { it.size },
+                modifier = Modifier.weight(1f),
+              )
+              Spacer(modifier = Modifier.width(8.dp))
+              Surface(
+                onClick = { showCaptions = !showCaptions },
+                shape = MaterialTheme.shapes.small,
+                color =
+                  if (showCaptions) {
+                    MaterialTheme.colorScheme.secondaryContainer
+                  } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                  },
+                modifier =
+                  Modifier.heightIn(min = 48.dp)
+                    .padding(top = 6.dp)
+                    .testTag("review_toggle_tags_button"),
+              ) {
+                Row(
+                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.Tag,
+                    contentDescription = stringResource(R.string.cd_toggle_folder_captions),
+                    tint =
+                      if (showCaptions) {
+                        MaterialTheme.colorScheme.onSecondaryContainer
+                      } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                      },
+                    modifier = Modifier.size(14.dp),
+                  )
+                  Text(
+                    text = stringResource(R.string.review_tags_toggle),
+                    style = MaterialTheme.typography.labelSmall,
+                    color =
+                      if (showCaptions) {
+                        MaterialTheme.colorScheme.onSecondaryContainer
+                      } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                      },
+                  )
+                }
+              }
+            }
           }
           groupedMoves.forEach { (dest, groupItems) ->
             item(key = "move_header_$dest") {
+              val displayDest =
+                uiState.root?.let { PathTokens.displayDestination(dest, it) } ?: dest
+              val caption = uiState.captionFor(dest)
               Row(
                 modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -255,22 +327,68 @@ fun PlanReviewScreen(
                   tint = MaterialTheme.colorScheme.primary,
                   modifier = Modifier.size(18.dp),
                 )
-                Text(
-                  text = stringResource(R.string.review_move_group_header, dest, groupItems.size),
-                  style = MaterialTheme.typography.titleSmall,
-                  color = MaterialTheme.colorScheme.primary,
-                  fontWeight = FontWeight.Medium,
-                )
+                Column(
+                  modifier =
+                    Modifier.weight(1f)
+                      .heightIn(min = 48.dp)
+                      .clickable { captionDialogDest = dest }
+                      .padding(vertical = 4.dp),
+                  verticalArrangement = Arrangement.Center,
+                ) {
+                  Text(
+                    text = stringResource(R.string.review_move_group_header, displayDest, groupItems.size),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                  if (showCaptions && !caption.isNullOrBlank()) {
+                    Text(
+                      text = caption,
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.68f),
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  }
+                }
+                IconButton(
+                  onClick = { captionDialogDest = dest },
+                  modifier = Modifier.testTag("review_caption_edit_$dest"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.Edit,
+                    contentDescription = stringResource(R.string.cd_edit_folder_caption, displayDest),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                  )
+                }
               }
             }
             items(items = groupItems, key = { "move_${it.fileId}" }) { item ->
+              val itemDest = item.destRelative
               ActionItemRow(
                 item = item,
+                selectedRoot = uiState.root,
+                destinationCaption = uiState.captionFor(itemDest),
                 planFolders = uiState.folders,
+                captionFor = uiState::captionFor,
                 showDestinationChip = true,
+                showCaptions = showCaptions,
                 onToggleChecked = { checked -> viewModel.toggleChecked(item.fileId, checked) },
+                onDestinationChipClick = {
+                  if (!itemDest.isNullOrBlank()) {
+                    destDialogTarget = item.fileId to itemDest
+                  }
+                },
                 onSelectFolder = { folder -> viewModel.setMoveDestination(item.fileId, folder) },
                 onBrowseFolder = { folderPickerForFileId = item.fileId },
+                onEditCaption = {
+                  if (!itemDest.isNullOrBlank()) {
+                    captionDialogDest = itemDest
+                  }
+                },
                 onRenameClick = { renameDialogItem = item },
               )
             }
@@ -288,11 +406,17 @@ fun PlanReviewScreen(
           items(items = renameItems, key = { "rename_${it.fileId}" }) { item ->
             ActionItemRow(
               item = item,
+              selectedRoot = uiState.root,
+              destinationCaption = null,
               planFolders = uiState.folders,
+              captionFor = uiState::captionFor,
               showDestinationChip = false,
+              showCaptions = showCaptions,
               onToggleChecked = { checked -> viewModel.toggleChecked(item.fileId, checked) },
+              onDestinationChipClick = {},
               onSelectFolder = {},
               onBrowseFolder = {},
+              onEditCaption = {},
               onRenameClick = { renameDialogItem = item },
             )
           }
@@ -326,8 +450,10 @@ fun PlanReviewScreen(
           items(items = unrecognizedItems, key = { "unrec_${it.fileId}" }) { item ->
             UnassignedItemRow(
               item = item,
+              selectedRoot = uiState.root,
               noteText = null,
               planFolders = uiState.folders,
+              captionFor = uiState::captionFor,
               onToggleChecked = { checked -> viewModel.toggleChecked(item.fileId, checked) },
               onAssignFolder = { folder -> viewModel.setMoveDestination(item.fileId, folder) },
               onAssignBrowseFolder = { folderPickerForFileId = item.fileId },
@@ -349,8 +475,10 @@ fun PlanReviewScreen(
           items(items = unmentionedItems, key = { "unment_${it.fileId}" }) { item ->
             UnassignedItemRow(
               item = item,
+              selectedRoot = uiState.root,
               noteText = stringResource(R.string.review_unmentioned_note),
               planFolders = uiState.folders,
+              captionFor = uiState::captionFor,
               onToggleChecked = { checked -> viewModel.toggleChecked(item.fileId, checked) },
               onAssignFolder = { folder -> viewModel.setMoveDestination(item.fileId, folder) },
               onAssignBrowseFolder = { folderPickerForFileId = item.fileId },
@@ -376,19 +504,65 @@ fun PlanReviewScreen(
     }
   }
 
-  // Folder picker strictly constrained to subfolders inside the scanned root
+  // Folder picker starts at storage root or parent of the current destination.
   val activePickerFileId = folderPickerForFileId
-  val rootPathString = uiState.root?.toAbsolutePath()?.toString()
-  if (activePickerFileId != null && rootPathString != null) {
+  val rootPath = uiState.root
+  if (activePickerFileId != null && rootPath != null) {
+    val currentDest = uiState.items[activePickerFileId]?.destRelative
+    val initialPickerPath =
+      remember(activePickerFileId, currentDest, rootPath) {
+        val resolvedParent =
+          currentDest
+            ?.let { Validator.resolveDestination(rootPath, it)?.parent }
+            ?.takeIf { Files.isDirectory(it) }
+        resolvedParent?.toAbsolutePath()?.toString()
+          ?: PathTokens.storageRootOrNull()?.toAbsolutePath()?.toString()
+          ?: rootPath.toAbsolutePath().toString()
+      }
     FolderPickerDialog(
       title = stringResource(R.string.review_new_folder_picker_title),
-      initialPath = rootPathString,
-      rootPath = rootPathString,
+      initialPath = initialPickerPath,
       allowSelectingRoot = false,
       onDismiss = { folderPickerForFileId = null },
       onFolderSelected = { selectedAbs ->
         viewModel.setMoveDestinationAbsolute(activePickerFileId, selectedAbs)
         folderPickerForFileId = null
+      },
+    )
+  }
+
+  destDialogTarget?.let { (fileId, dest) ->
+    val root = uiState.root
+    if (root != null) {
+      val displayLabel = PathTokens.displayDestination(dest, root)
+      val fullPath = PathTokens.expandToFullPath(dest, root)
+      DestinationPathDialog(
+        displayLabel = displayLabel,
+        fullPath = fullPath,
+        caption = uiState.captionFor(dest),
+        onDismiss = { destDialogTarget = null },
+        onChangeFolder = {
+          destDialogTarget = null
+          folderPickerForFileId = fileId
+        },
+        onEditCaption = {
+          destDialogTarget = null
+          captionDialogDest = dest
+        },
+      )
+    }
+  }
+
+  captionDialogDest?.let { dest ->
+    val root = uiState.root
+    val displayLabel = root?.let { PathTokens.displayDestination(dest, it) } ?: dest
+    EditFolderCaptionDialog(
+      folderDisplayLabel = displayLabel,
+      initialCaption = uiState.captionFor(dest).orEmpty(),
+      onDismiss = { captionDialogDest = null },
+      onConfirm = { newCaption ->
+        viewModel.updateFolderCaption(dest, newCaption)
+        captionDialogDest = null
       },
     )
   }
@@ -493,8 +667,14 @@ private fun ReviewSummaryCard(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FoldersToCreateSection(
+  selectedRoot: java.nio.file.Path?,
   folders: List<String>,
   removedFoldersStillUsed: List<String>,
+  showCaptions: Boolean,
+  showTagsToggle: Boolean,
+  captionFor: (String) -> String?,
+  onToggleCaptions: () -> Unit,
+  onEditCaption: (String) -> Unit,
   onRemoveFolder: (String) -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -504,36 +684,89 @@ private fun FoldersToCreateSection(
     modifier = modifier.fillMaxWidth(),
     verticalArrangement = Arrangement.spacedBy(6.dp),
   ) {
-    Text(
-      text = stringResource(R.string.review_folders_title),
-      style = MaterialTheme.typography.labelLarge,
-      color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      Text(
+        text = stringResource(R.string.review_folders_title),
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+      if (showTagsToggle) {
+        TextButton(
+          onClick = onToggleCaptions,
+          contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+          modifier = Modifier.heightIn(min = 48.dp).testTag("review_folders_toggle_tags"),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Tag,
+            contentDescription = stringResource(R.string.cd_toggle_folder_captions),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(14.dp),
+          )
+          Spacer(modifier = Modifier.width(2.dp))
+          Text(
+            text = stringResource(R.string.review_tags_toggle),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+      }
+    }
     FlowRow(
       horizontalArrangement = Arrangement.spacedBy(8.dp),
-      verticalArrangement = Arrangement.spacedBy(4.dp),
+      verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
       folders.forEach { folder ->
-        InputChip(
-          selected = false,
-          onClick = { onRemoveFolder(folder) },
-          label = { Text(text = folder, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-          leadingIcon = {
-            Icon(
-              imageVector = Icons.Rounded.Folder,
-              contentDescription = null,
-              modifier = Modifier.size(16.dp),
+        val folderLabel =
+          selectedRoot?.let { PathTokens.displayDestination(folder, it) } ?: folder
+        val caption = captionFor(folder)
+        Column(
+          modifier = Modifier.widthIn(max = 220.dp),
+          verticalArrangement = Arrangement.spacedBy(0.dp),
+        ) {
+          InputChip(
+            selected = false,
+            onClick = { onRemoveFolder(folder) },
+            label = { Text(text = folderLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            leadingIcon = {
+              Icon(
+                imageVector = Icons.Rounded.Folder,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+              )
+            },
+            trailingIcon = {
+              Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = stringResource(R.string.cd_remove_plan_folder, folderLabel),
+                modifier = Modifier.size(16.dp),
+              )
+            },
+            modifier = Modifier.heightIn(min = 48.dp).testTag("review_folder_chip_$folder"),
+          )
+          if (showCaptions) {
+            Text(
+              text =
+                if (!caption.isNullOrBlank()) {
+                  caption
+                } else {
+                  stringResource(R.string.review_caption_tap_to_edit)
+                },
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.68f),
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier =
+                Modifier.minimumInteractiveComponentSize()
+                  .clickable { onEditCaption(folder) }
+                  .padding(horizontal = 6.dp, vertical = 2.dp)
+                  .testTag("review_folder_caption_$folder"),
             )
-          },
-          trailingIcon = {
-            Icon(
-              imageVector = Icons.Rounded.Close,
-              contentDescription = stringResource(R.string.cd_remove_plan_folder, folder),
-              modifier = Modifier.size(16.dp),
-            )
-          },
-          modifier = Modifier.heightIn(min = 48.dp).testTag("review_folder_chip_$folder"),
-        )
+          }
+        }
       }
     }
     if (removedFoldersStillUsed.isNotEmpty()) {
@@ -557,7 +790,9 @@ private fun FoldersToCreateSection(
             text =
               stringResource(
                 R.string.review_removed_folder_warning,
-                removedFoldersStillUsed.joinToString(", "),
+                removedFoldersStillUsed.joinToString(", ") { raw ->
+                  selectedRoot?.let { PathTokens.displayDestination(raw, it) } ?: raw
+                },
               ),
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onErrorContainer,

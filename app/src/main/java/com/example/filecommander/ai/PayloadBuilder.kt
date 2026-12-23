@@ -1,5 +1,6 @@
 package com.example.filecommander.ai
 
+import com.example.filecommander.ui.common.toSummaryLabel
 import java.io.IOException
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
@@ -24,6 +25,8 @@ object PayloadBuilder {
   const val MAX_FILES_PER_BATCH = 150
   const val MAX_PAYLOAD_CHARS = 12_000
   const val MAX_EXISTING_FOLDERS = 40
+  const val MAX_EXISTING_RULES = 40
+  const val MAX_RULE_CONDITION_CHARS = 120
   const val MAX_EXISTING_FOLDER_DEPTH = 2
 
   private const val RESERVED_INDEX_PLACEHOLDER = 999
@@ -40,6 +43,7 @@ object PayloadBuilder {
     root: Path,
     entries: List<FileEntry>,
     userInstruction: String,
+    existingRules: List<com.example.filecommander.data.Rule> = emptyList(),
   ): List<Batch> {
     if (entries.isEmpty()) {
       return emptyList()
@@ -48,6 +52,7 @@ object PayloadBuilder {
     val rootName =
       root.fileName?.toString()?.takeIf { it.isNotBlank() } ?: "root"
     val existingFolders = collectExistingFolders(root)
+    val ruleSummaries = buildRuleSummaries(existingRules)
 
     // Pre-encode individual file JSON objects once for fast, exact length accounting.
     val encodedFiles =
@@ -69,6 +74,7 @@ object PayloadBuilder {
           batchIndex = RESERVED_INDEX_PLACEHOLDER,
           batchCount = RESERVED_INDEX_PLACEHOLDER,
           existingFolders = existingFolders,
+          existingRules = ruleSummaries,
           userInstruction = userInstruction,
           encodedFileObjects = emptyList(),
         )
@@ -109,6 +115,7 @@ object PayloadBuilder {
           batchIndex = batchIndex,
           batchCount = totalBatches,
           existingFolders = existingFolders,
+          existingRules = ruleSummaries,
           userInstruction = userInstruction,
           encodedFileObjects = group.map { it.second },
         )
@@ -121,80 +128,162 @@ object PayloadBuilder {
     }
   }
 
-  internal fun collectExistingFolders(root: Path): List<String> {
-    if (!isReadableDirectory(root)) {
-      return emptyList()
+  data class ExistingFolderEntry(
+    val path: String,
+    val caption: String? = null,
+  )
+
+  internal fun collectExistingFolders(root: Path): List<ExistingFolderEntry> {
+    val notes = com.example.filecommander.util.FolderNoteStore.loadAllSync()
+    val storageRoot = com.example.filecommander.util.PathTokens.storageRootOrNull()
+    val entries = linkedMapOf<String, String?>()
+
+    // 1. Saved captions from FolderNoteStore (prioritized so AI reuses them).
+    for ((rawKey, note) in notes.entries.sortedBy { it.key }) {
+      if (entries.size >= MAX_EXISTING_FOLDERS) break
+      if (shouldExcludeTokenizedOrRelativePath(rawKey)) continue
+      val cleanCaption = com.example.filecommander.util.FolderNoteStore.sanitizeCaption(note.caption)
+      entries[rawKey] = cleanCaption
     }
 
-    val folders = sortedSetOf<String>()
+    // 2. Top-level folders from external storage root (tokenized as {STORAGE}/Name).
+    if (storageRoot != null && isReadableDirectory(storageRoot)) {
+      try {
+        val topDirs = mutableListOf<String>()
+        Files.list(storageRoot).use { stream ->
+          stream.forEach { child ->
+            if (!isReadableDirectory(child)) return@forEach
+            val name = child.fileName?.toString().orEmpty()
+            if (shouldSkipExistingFolderName(name)) return@forEach
+            val tokenized = com.example.filecommander.util.PathTokens.toTokenized(child)
+            if (!shouldExcludeTokenizedOrRelativePath(tokenized)) {
+              topDirs.add(tokenized)
+            }
+          }
+        }
+        for (dirPath in topDirs.sorted()) {
+          if (entries.size >= MAX_EXISTING_FOLDERS) break
+          if (dirPath !in entries) {
+            entries[dirPath] = notes[dirPath]?.caption
+          }
+        }
+      } catch (_: Exception) {
+        // Ignore unreadable storage root listing
+      }
+    }
 
-    try {
-      Files.walkFileTree(
-        root,
-        emptySet(),
-        MAX_EXISTING_FOLDER_DEPTH,
-        object : SimpleFileVisitor<Path>() {
-          override fun preVisitDirectory(
-            dir: Path,
-            attrs: BasicFileAttributes,
-          ): FileVisitResult {
-            if (dir == root) {
+    // 3. Shallow folders inside selected root (tokenized when inside storageRoot, else relative).
+    if (isReadableDirectory(root) && entries.size < MAX_EXISTING_FOLDERS) {
+      val folders = sortedSetOf<String>()
+      try {
+        Files.walkFileTree(
+          root,
+          emptySet(),
+          MAX_EXISTING_FOLDER_DEPTH,
+          object : SimpleFileVisitor<Path>() {
+            override fun preVisitDirectory(
+              dir: Path,
+              attrs: BasicFileAttributes,
+            ): FileVisitResult {
+              if (dir == root) {
+                return FileVisitResult.CONTINUE
+              }
+              val name = dir.fileName?.toString().orEmpty()
+              if (
+                shouldSkipExistingFolderName(name) ||
+                  attrs.isSymbolicLink ||
+                  FileScan.safeIsSymbolicLink(dir)
+              ) {
+                return FileVisitResult.SKIP_SUBTREE
+              }
+              addExistingFolderPath(root, dir, storageRoot, folders)
               return FileVisitResult.CONTINUE
             }
-            val name = dir.fileName?.toString().orEmpty()
-            if (
-              FileScan.shouldSkipName(name) ||
-                attrs.isSymbolicLink ||
-                FileScan.safeIsSymbolicLink(dir)
-            ) {
-              return FileVisitResult.SKIP_SUBTREE
-            }
-            addRelativeFolder(root, dir, folders)
-            return FileVisitResult.CONTINUE
-          }
 
-          // Directories sitting exactly at maxDepth are passed to visitFile by walkFileTree.
-          override fun visitFile(
-            file: Path,
-            attrs: BasicFileAttributes,
-          ): FileVisitResult {
-            try {
-              if (!attrs.isDirectory) {
-                return FileVisitResult.CONTINUE
+            // Directories sitting exactly at maxDepth are passed to visitFile by walkFileTree.
+            override fun visitFile(
+              file: Path,
+              attrs: BasicFileAttributes,
+            ): FileVisitResult {
+              try {
+                if (!attrs.isDirectory) {
+                  return FileVisitResult.CONTINUE
+                }
+                val name = file.fileName?.toString().orEmpty()
+                if (
+                  shouldSkipExistingFolderName(name) ||
+                    attrs.isSymbolicLink ||
+                    FileScan.safeIsSymbolicLink(file)
+                ) {
+                  return FileVisitResult.CONTINUE
+                }
+                addExistingFolderPath(root, file, storageRoot, folders)
+              } catch (_: Exception) {
+                // Skip unreadable directory entries
               }
-              val name = file.fileName?.toString().orEmpty()
-              if (
-                FileScan.shouldSkipName(name) ||
-                  attrs.isSymbolicLink ||
-                  FileScan.safeIsSymbolicLink(file)
-              ) {
-                return FileVisitResult.CONTINUE
-              }
-              addRelativeFolder(root, file, folders)
-            } catch (_: Exception) {
-              // Skip unreadable directory entries
+              return FileVisitResult.CONTINUE
             }
-            return FileVisitResult.CONTINUE
-          }
 
-          override fun visitFileFailed(
-            file: Path,
-            exc: IOException,
-          ): FileVisitResult = FileVisitResult.CONTINUE
-        },
-      )
-    } catch (_: Exception) {
-      // Return whatever folders were safely discovered
+            override fun visitFileFailed(
+              file: Path,
+              exc: IOException,
+            ): FileVisitResult = FileVisitResult.CONTINUE
+          },
+        )
+      } catch (_: Exception) {
+        // Return whatever folders were safely discovered
+      }
+
+      for (folderPath in folders) {
+        if (entries.size >= MAX_EXISTING_FOLDERS) break
+        if (shouldExcludeTokenizedOrRelativePath(folderPath)) continue
+        if (folderPath !in entries) {
+          entries[folderPath] = notes[folderPath]?.caption
+        }
+      }
     }
 
-    return folders.take(MAX_EXISTING_FOLDERS)
+    return entries.entries
+      .take(MAX_EXISTING_FOLDERS)
+      .map { (path, caption) -> ExistingFolderEntry(path = path, caption = caption) }
   }
 
-  private fun addRelativeFolder(root: Path, dir: Path, destination: MutableSet<String>) {
+  private fun shouldSkipExistingFolderName(name: String): Boolean =
+    FileScan.shouldSkipName(name) ||
+      name.equals("Android", ignoreCase = true) ||
+      name.equals(com.example.filecommander.util.PathTokens.TRASH_DIR_NAME, ignoreCase = true) ||
+      name.equals(com.example.filecommander.util.PathTokens.FOLDER_NOTES_FILE_NAME, ignoreCase = true)
+
+  private fun shouldExcludeTokenizedOrRelativePath(pathStr: String): Boolean {
+    val trimmed = pathStr.trim().replace('\\', '/')
+    if (trimmed.isEmpty() || trimmed == com.example.filecommander.util.PathTokens.STORAGE_TOKEN) return true
+    val withoutPrefix = trimmed.removePrefix("${com.example.filecommander.util.PathTokens.STORAGE_TOKEN}/")
+    val segments = withoutPrefix.split('/').filter { it.isNotEmpty() }
+    if (segments.isEmpty()) return true
+    if (segments.any { it.startsWith(".") }) return true
+    if (segments[0].equals("Android", ignoreCase = true)) return true
+    if (segments.any { it.equals(com.example.filecommander.util.PathTokens.TRASH_DIR_NAME, ignoreCase = true) }) {
+      return true
+    }
+    return false
+  }
+
+  private fun addExistingFolderPath(
+    root: Path,
+    dir: Path,
+    storageRoot: Path?,
+    destination: MutableSet<String>,
+  ) {
     try {
-      val relative = root.relativize(dir).toString().replace('\\', '/')
-      if (relative.isNotEmpty()) {
-        destination.add(relative)
+      val normDir = dir.toAbsolutePath().normalize()
+      val formatted =
+        if (storageRoot != null && normDir.startsWith(storageRoot) && normDir != storageRoot) {
+          com.example.filecommander.util.PathTokens.toTokenized(normDir)
+        } else {
+          root.relativize(dir).toString().replace('\\', '/')
+        }
+      if (formatted.isNotEmpty()) {
+        destination.add(formatted)
       }
     } catch (_: Exception) {
       // Ignore path relativization issues
@@ -208,19 +297,106 @@ object PayloadBuilder {
       false
     }
 
+  data class ExistingRuleSummary(
+    val name: String,
+    val enabled: Boolean,
+    val sourceFolders: List<String>,
+    val destination: String,
+    val recursive: Boolean,
+    val conditions: String,
+    val conflictPolicy: String,
+  )
+
+  internal fun buildRuleSummaries(
+    rules: List<com.example.filecommander.data.Rule>,
+  ): List<ExistingRuleSummary> {
+    if (rules.isEmpty()) return emptyList()
+    return rules.take(MAX_EXISTING_RULES).map { rule ->
+      val tokenizedSources = rule.sourceFolders.map { tokenizeRulePath(it) }
+      val tokenizedDest = tokenizeRulePath(rule.destinationFolder)
+      val conditionSummary =
+        rule.conditions
+          .joinToString(separator = "; ") { condition -> condition.toSummaryLabel() }
+          .trim()
+          .take(MAX_RULE_CONDITION_CHARS)
+      ExistingRuleSummary(
+        name = rule.name,
+        enabled = rule.enabled,
+        sourceFolders = tokenizedSources,
+        destination = tokenizedDest,
+        recursive = rule.recursive,
+        conditions = conditionSummary,
+        conflictPolicy = rule.conflictPolicy.name,
+      )
+    }
+  }
+
+  private fun tokenizeRulePath(rawPath: String): String {
+    val trimmed = rawPath.trim()
+    if (trimmed.isEmpty()) return ""
+    if (com.example.filecommander.util.PathTokens.isTokenized(trimmed)) {
+      return trimmed.replace('\\', '/')
+    }
+    return try {
+      com.example.filecommander.util.PathTokens.toTokenized(java.nio.file.Paths.get(trimmed))
+    } catch (_: Exception) {
+      trimmed.replace('\\', '/')
+    }
+  }
+
   private fun buildPayloadJson(
     rootName: String,
     batchIndex: Int,
     batchCount: Int,
-    existingFolders: List<String>,
+    existingFolders: List<ExistingFolderEntry>,
+    existingRules: List<ExistingRuleSummary>,
     userInstruction: String,
     encodedFileObjects: List<String>,
   ): String {
     val headerObject = buildJsonObject {
       put("rootName", rootName)
+      put("storageRoot", com.example.filecommander.util.PathTokens.STORAGE_TOKEN)
       put("batchIndex", batchIndex)
       put("batchCount", batchCount)
-      put("existingFolders", buildJsonArray { existingFolders.forEach { add(jsonPrimitiveOf(it)) } })
+      put(
+        "existingFolders",
+        buildJsonArray {
+          existingFolders.forEach { folder ->
+            add(
+              buildJsonObject {
+                put("path", folder.path)
+                val caption = folder.caption?.trim()
+                if (!caption.isNullOrEmpty()) {
+                  put("caption", caption)
+                }
+              }
+            )
+          }
+        },
+      )
+      put(
+        "existingRules",
+        buildJsonArray {
+          existingRules.forEach { rule ->
+            add(
+              buildJsonObject {
+                put("name", rule.name)
+                put("enabled", rule.enabled)
+                put(
+                  "sourceFolders",
+                  buildJsonArray {
+                    rule.sourceFolders.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) }
+                  },
+                )
+                put("destination", rule.destination)
+                put("recursive", rule.recursive)
+                put("conditions", rule.conditions)
+                put("conflictPolicy", rule.conflictPolicy)
+              }
+            )
+          }
+        },
+      )
       put("userInstruction", userInstruction)
     }
     val headerJson = json.encodeToString(JsonObject.serializer(), headerObject)
@@ -228,8 +404,6 @@ object PayloadBuilder {
     val filesArray = encodedFileObjects.joinToString(separator = ",", prefix = "[", postfix = "]")
     return "$prefix,\"files\":$filesArray}"
   }
-
-  private fun jsonPrimitiveOf(value: String) = kotlinx.serialization.json.JsonPrimitive(value)
 
   private fun formatModifiedDate(modifiedMillis: Long): String =
     Instant.ofEpochMilli(modifiedMillis).atZone(ZoneOffset.UTC).toLocalDate().toString()

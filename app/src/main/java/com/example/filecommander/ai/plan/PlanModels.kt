@@ -1,5 +1,7 @@
 package com.example.filecommander.ai.plan
 
+import com.example.filecommander.ai.FileEntry
+import com.example.filecommander.data.ConflictPolicy
 import java.nio.file.Path
 import kotlinx.serialization.Serializable
 
@@ -18,6 +20,9 @@ data class PlanAction(
   val reason: String? = null,
   val extensionChanged: Boolean = false,
   val fromAi: Boolean = true,
+  val fromRuleName: String? = null,
+  val conflictPolicy: ConflictPolicy? = null,
+  val pruneBoundaryPath: String? = null,
 )
 
 data class Unrecognized(
@@ -41,14 +46,31 @@ data class AiPlan(
   val unmentioned: List<Int>,
   val rejections: List<PlanRejection>,
   val failedBatches: List<Int>,
+  val folderCaptions: Map<String, String> = emptyMap(),
+  val rulesApplied: List<String> = emptyList(),
+  val extraEntries: List<FileEntry> = emptyList(),
 )
 
 @Serializable
 data class RawPlanResponse(
   val summary: String? = null,
-  val folders: List<String> = emptyList(),
+  val folders: List<RawFolderNote> = emptyList(),
+  val folderCaptions: List<RawFolderNote> = emptyList(),
+  val ruleApplications: List<RawRuleApplication> = emptyList(),
   val actions: List<RawPlanAction>,
   val unrecognized: List<RawUnrecognized> = emptyList(),
+)
+
+@Serializable
+data class RawFolderNote(
+  val path: String? = null,
+  val caption: String? = null,
+)
+
+@Serializable
+data class RawRuleApplication(
+  val ruleName: String? = null,
+  val reason: String? = null,
 )
 
 @Serializable

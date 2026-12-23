@@ -15,6 +15,7 @@ import com.example.filecommander.ai.plan.AiPlanSessionHolder
 import com.example.filecommander.ai.plan.Planner
 import com.example.filecommander.ai.trash.TrashManager
 import com.example.filecommander.ai.trash.TrashSummary
+import com.example.filecommander.data.Rule
 import com.example.filecommander.data.ServiceLocator
 import com.example.filecommander.service.AiApplyState
 import com.example.filecommander.service.AiApplyTracker
@@ -65,6 +66,8 @@ sealed class ChatMessage {
     val root: String,
     val status: PlanBubbleStatus = PlanBubbleStatus.PENDING,
     val appliedSummary: String? = null,
+    val rulesApplied: List<String> = emptyList(),
+    val folderCaptions: Map<String, String> = emptyMap(),
   ) : ChatMessage()
 
   data class AiInfo(override val id: String, val text: String) : ChatMessage()
@@ -116,10 +119,11 @@ class AiChatViewModel(
     root: Path,
     entries: List<FileEntry>,
     userInstruction: String,
-  ) -> List<PayloadBuilder.Batch> = PayloadBuilder::buildBatches,
+  ) -> List<PayloadBuilder.Batch> = { r, e, i -> PayloadBuilder.buildBatches(r, e, i) },
   private val applyStateFlow: StateFlow<AiApplyState> = AiApplyTracker.state,
   private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
   private val loadTrashSummary: suspend () -> TrashSummary = TrashManager::loadSummary,
+  private val loadRules: suspend () -> List<Rule> = { emptyList() },
 ) : ViewModel() {
 
   private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
@@ -407,9 +411,18 @@ class AiChatViewModel(
         return
       }
 
+      val existingRules =
+        withContext(ioDispatcher) {
+          runCatching { loadRules() }.getOrDefault(emptyList())
+        }
+
       val batches =
         withContext(ioDispatcher) {
-          buildBatches(root, entries, prompt)
+          if (existingRules.isNotEmpty()) {
+            PayloadBuilder.buildBatches(root, entries, prompt, existingRules)
+          } else {
+            buildBatches(root, entries, prompt)
+          }
         }
       updateProgressText(
         progressId = progressId,
@@ -437,6 +450,7 @@ class AiChatViewModel(
               )
             },
             isCancelled = { !isActive },
+            existingRules = existingRules,
           )
         }
 
@@ -505,6 +519,8 @@ class AiChatViewModel(
           root = folderPath,
           status = PlanBubbleStatus.PENDING,
           appliedSummary = null,
+          rulesApplied = plan.rulesApplied,
+          folderCaptions = plan.folderCaptions,
         )
       )
     } catch (ce: CancellationException) {
@@ -671,6 +687,7 @@ class AiChatViewModel(
             settingsRepository = ServiceLocator.aiSettingsRepository,
             planSessionHolder = ServiceLocator.aiPlanSessionHolder,
             generateJson = ServiceLocator.geminiClient::generateJson,
+            loadRules = { ServiceLocator.ruleRepository.rules.first() },
           ) as T
         }
       }

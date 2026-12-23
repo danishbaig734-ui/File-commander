@@ -62,7 +62,19 @@ object OpExecutor {
       if (storageRoot != null) protectedDirs.add(storageRoot)
       for (op in ops) {
         when (op) {
-          is MoveOp -> protectedDirs.add(op.destDir.toAbsolutePath().normalize())
+          is MoveOp -> {
+            val resolvedDest =
+              if (op.rawDestination != null && op.root != null) {
+                Validator.resolveDestination(op.root, op.rawDestination)
+              } else {
+                op.destDir.toAbsolutePath().normalize()
+              }
+            if (resolvedDest != null) {
+              protectedDirs.add(resolvedDest)
+            }
+            op.root?.toAbsolutePath()?.normalize()?.let { protectedDirs.add(it) }
+            op.pruneBoundary?.toAbsolutePath()?.normalize()?.let { protectedDirs.add(it) }
+          }
           is TrashOp -> {
             val rootNorm = op.root.toAbsolutePath().normalize()
             protectedDirs.add(rootNorm)
@@ -117,7 +129,7 @@ object OpExecutor {
                       foldersDeleted +=
                         pruneEmptyParents(
                           startDir = source.parent,
-                          stopBeforeRoot = op.root?.toAbsolutePath()?.normalize(),
+                          stopBeforeRoot = (op.pruneBoundary ?: op.root)?.toAbsolutePath()?.normalize(),
                           protectedDirs = protectedDirs,
                         )
                     }
@@ -209,7 +221,13 @@ object OpExecutor {
     getCachedNames: (Path) -> MutableSet<String>,
     sourceCacheRemove: (Path, String) -> Unit,
   ): SingleOutcome {
-    val destDir = op.destDir.toAbsolutePath().normalize()
+    val destDir =
+      if (op.rawDestination != null && op.root != null) {
+        Validator.resolveDestination(op.root, op.rawDestination)
+          ?: return SingleOutcome.FAILED("Invalid or unsafe destination path")
+      } else {
+        op.destDir.toAbsolutePath().normalize()
+      }
     Files.createDirectories(destDir)
 
     val requestedTarget = destDir.resolve(op.finalName).normalize()

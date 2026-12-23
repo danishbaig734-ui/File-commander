@@ -148,4 +148,109 @@ class ValidatorTest {
     assertNull(plan.actions[0].newNameBase)
     assertTrue(plan.rejections.isEmpty())
   }
+
+  @Test
+  fun `resolveDestination accepts STORAGE subfolder and rejects unsafe destinations`() {
+    val storage = tempFolder.newFolder("Storage").toPath().toAbsolutePath().normalize()
+    val root = storage.resolve("Download")
+    com.example.filecommander.util.PathTokens.setStorageRootForTest(storage)
+    try {
+      val resolved = Validator.resolveDestination(root, "{STORAGE}/PDFs")
+      assertEquals(storage.resolve("PDFs"), resolved)
+      assertEquals("{STORAGE}/PDFs", Validator.sanitizeDestination(root, "{STORAGE}/PDFs"))
+
+      assertNull(Validator.resolveDestination(root, "../x"))
+      assertNull(Validator.resolveDestination(root, "/data/data/com.example"))
+      assertNull(Validator.resolveDestination(root, "{STORAGE}"))
+      assertNull(Validator.resolveDestination(root, "{STORAGE}/Android/data/x"))
+      assertNull(Validator.resolveDestination(root, "{STORAGE}/Android/obb/x"))
+      assertNull(Validator.resolveDestination(root, "{STORAGE}/.filecommander_trash/x"))
+      assertNull(Validator.resolveDestination(root, "{STORAGE}/.filecommander_folders.json"))
+      assertNull(Validator.resolveDestination(root, "{STORAGE}/.hidden/x"))
+      assertNull(Validator.resolveDestination(root, "Sub/.hidden"))
+      assertNull(Validator.resolveDestination(root, storage.toString()))
+    } finally {
+      com.example.filecommander.util.PathTokens.setStorageRootForTest(null)
+    }
+  }
+
+  @Test
+  fun `validate populates sanitized folderCaptions for valid destinations only`() {
+    val storage = tempFolder.newFolder("StorageNotes").toPath().toAbsolutePath().normalize()
+    val root = storage.resolve("Download")
+    com.example.filecommander.util.PathTokens.setStorageRootForTest(storage)
+    try {
+      val entries = listOf(entry(root, 1, "app.apk"))
+      val plan =
+        Validator.validate(
+          root = root,
+          entries = entries,
+          summary = "Group apps",
+          rawFolders = listOf("{STORAGE}/APKs/Apps"),
+          rawActions = listOf(RawPlanAction(1, "move", dest = "{STORAGE}/APKs/Apps")),
+          rawUnrecognized = emptyList(),
+          rawFolderNotes =
+            listOf(
+              RawFolderNote("{STORAGE}/APKs/Apps", "app installers\ngrouped by type"),
+              RawFolderNote("{STORAGE}/Android/data/bad", "should be rejected"),
+              RawFolderNote("{STORAGE}/.filecommander_trash/x", "should be rejected"),
+            ),
+        )
+
+      assertEquals(mapOf("{STORAGE}/APKs/Apps" to "app installers grouped by type"), plan.folderCaptions)
+      assertEquals(listOf("{STORAGE}/APKs/Apps"), plan.folders)
+    } finally {
+      com.example.filecommander.util.PathTokens.setStorageRootForTest(null)
+    }
+  }
+
+  @Test
+  fun `validate merges folderCaptions precedence and supplies fallback for blank caption`() {
+    val storage = tempFolder.newFolder("StorageMerge").toPath().toAbsolutePath().normalize()
+    val root = storage.resolve("Download")
+    com.example.filecommander.util.PathTokens.setStorageRootForTest(storage)
+    try {
+      val entries =
+        listOf(
+          entry(root, 1, "a.apk"),
+          entry(root, 2, "b.pdf"),
+          entry(root, 3, "c.zip"),
+        )
+      val plan =
+        Validator.validate(
+          root = root,
+          entries = entries,
+          summary = "Merge",
+          rawFolders = emptyList(),
+          rawActions =
+            listOf(
+              RawPlanAction(1, "move", dest = "{STORAGE}/APKs"),
+              RawPlanAction(2, "move", dest = "{STORAGE}/PDFs"),
+              RawPlanAction(3, "move", dest = "{STORAGE}/Archives"),
+            ),
+          rawUnrecognized = emptyList(),
+          rawFolderNotes =
+            listOf(
+              RawFolderNote("{STORAGE}/APKs", "from folders array"),
+              RawFolderNote("{STORAGE}/Archives", "   "),
+            ),
+          rawFolderCaptions =
+            listOf(
+              RawFolderNote("{STORAGE}/APKs", "should not override folders"),
+              RawFolderNote("{STORAGE}/PDFs", "from extra captions"),
+            ),
+          existingCaptions =
+            mapOf(
+              "{STORAGE}/PDFs" to "existing pdf tag",
+              "{STORAGE}/Archives" to "saved archive tag",
+            ),
+        )
+
+      assertEquals("from folders array", plan.folderCaptions["{STORAGE}/APKs"])
+      assertEquals("from extra captions", plan.folderCaptions["{STORAGE}/PDFs"])
+      assertEquals("saved archive tag", plan.folderCaptions["{STORAGE}/Archives"])
+    } finally {
+      com.example.filecommander.util.PathTokens.setStorageRootForTest(null)
+    }
+  }
 }

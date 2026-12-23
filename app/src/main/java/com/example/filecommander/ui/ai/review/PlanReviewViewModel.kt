@@ -13,6 +13,8 @@ import com.example.filecommander.ai.plan.PlanAction
 import com.example.filecommander.ai.plan.PlanRejection
 import com.example.filecommander.ai.plan.Planner
 import com.example.filecommander.ai.plan.Validator
+import com.example.filecommander.data.ConflictPolicy
+import com.example.filecommander.data.Rule
 import com.example.filecommander.data.ServiceLocator
 import java.nio.file.Path
 import java.nio.file.Paths
@@ -20,6 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -47,6 +50,9 @@ data class ReviewItem(
   val fallbackCategory: String? = null,
   val fromAi: Boolean = true,
   val hasAssignment: Boolean = true,
+  val fromRuleName: String? = null,
+  val conflictPolicy: ConflictPolicy? = null,
+  val pruneBoundaryPath: String? = null,
 ) {
   val originalFileName: String
     get() = entry.path.fileName?.toString() ?: entry.relativePath.substringAfterLast('/')
@@ -62,6 +68,7 @@ data class PlanReviewUiState(
   val summary: String = "",
   val folders: List<String> = emptyList(),
   val removedFolders: Set<String> = emptySet(),
+  val folderCaptions: Map<String, String> = emptyMap(),
   val items: Map<Int, ReviewItem> = emptyMap(),
   val rejections: List<PlanRejection> = emptyList(),
   val failedBatches: List<Int> = emptyList(),
@@ -70,6 +77,12 @@ data class PlanReviewUiState(
   val showDiscardDialog: Boolean = false,
   val feedbackMessage: String? = null,
 ) {
+  /** Looks up the normalized one-line caption for a destination string, if any. */
+  fun captionFor(dest: String?): String? {
+    if (dest.isNullOrBlank()) return null
+    val key = com.example.filecommander.util.PathTokens.toNoteKey(dest, root) ?: return null
+    return folderCaptions[key] ?: folderCaptions[dest]
+  }
   val moveItems: List<ReviewItem>
     get() =
       items.values
@@ -146,6 +159,8 @@ data class PlanReviewUiState(
 class PlanReviewViewModel(
   private val sessionHolder: AiPlanSessionHolder,
   private val planner: Planner,
+  private val ioDispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO,
+  private val loadRules: suspend () -> List<Rule> = { emptyList() },
 ) : ViewModel() {
 
   private var allEntries: List<FileEntry> = emptyList()
@@ -158,8 +173,86 @@ class PlanReviewViewModel(
   }
 
   fun loadSession(session: AiPlanSession) {
-    allEntries = session.entries
+    allEntries = mergeEntries(session.entries, session.plan.extraEntries)
     _uiState.value = buildInitialState(session)
+    loadSavedCaptions(session.plan.root)
+  }
+
+  private fun mergeEntries(
+    base: List<FileEntry>,
+    extra: List<FileEntry>,
+  ): List<FileEntry> {
+    if (extra.isEmpty()) return base
+    val byId = LinkedHashMap<Int, FileEntry>(base.size + extra.size)
+    for (entry in base) byId[entry.id] = entry
+    for (entry in extra) byId.putIfAbsent(entry.id, entry)
+    return byId.values.toList()
+  }
+
+  private fun loadSavedCaptions(root: Path) {
+    viewModelScope.launch {
+      val saved =
+        withContext(ioDispatcher) {
+          com.example.filecommander.util.FolderNoteStore.loadAllSync()
+        }
+      if (saved.isEmpty()) return@launch
+      _uiState.update { state ->
+        if (state.root != root) return@update state
+        val merged = state.folderCaptions.toMutableMap()
+        // Only fill missing captions so explicit AI captions for this plan remain visible.
+        for ((key, note) in saved) {
+          if (key !in merged) {
+            merged[key] = note.caption
+          }
+        }
+        state.copy(folderCaptions = merged)
+      }
+    }
+  }
+
+  fun updateFolderCaption(dest: String, rawCaption: String) {
+    val root = _uiState.value.root ?: return
+    val key = com.example.filecommander.util.PathTokens.toNoteKey(dest, root) ?: return
+    val clean = com.example.filecommander.util.FolderNoteStore.sanitizeCaption(rawCaption)
+    _uiState.update { state ->
+      val updated = state.folderCaptions.toMutableMap()
+      if (clean == null) {
+        updated.remove(key)
+        updated.remove(dest)
+      } else {
+        updated[key] = clean
+      }
+      state.copy(
+        folderCaptions = updated,
+        hasModifications = true,
+      )
+    }
+  }
+
+  /** Persists captions for active plan folders and checked move destinations on Apply. */
+  suspend fun persistFolderCaptions() {
+    val state = _uiState.value
+    val root = state.root ?: return
+    val activeDestinations = LinkedHashSet<String>()
+    activeDestinations.addAll(state.folders)
+    state.items.values
+      .filter { it.checked && it.actionType == ActionType.MOVE }
+      .mapNotNull { it.destRelative }
+      .forEach { activeDestinations.add(it) }
+
+    val toSave = linkedMapOf<String, String>()
+    for (dest in activeDestinations) {
+      val key = com.example.filecommander.util.PathTokens.toNoteKey(dest, root) ?: continue
+      val caption = state.folderCaptions[key] ?: state.folderCaptions[dest] ?: continue
+      if (caption.isNotBlank()) {
+        toSave[key] = caption
+      }
+    }
+    if (toSave.isNotEmpty()) {
+      withContext(ioDispatcher) {
+        com.example.filecommander.util.FolderNoteStore.saveMerged(toSave)
+      }
+    }
   }
 
   fun toggleChecked(fileId: Int, checked: Boolean) {
@@ -190,12 +283,15 @@ class PlanReviewViewModel(
     }
   }
 
-  fun setMoveDestination(fileId: Int, destRelative: String): Boolean {
+  fun setMoveDestination(fileId: Int, dest: String): Boolean {
     val state = _uiState.value
     val root = state.root ?: return false
-    val sanitized = Validator.sanitizeDestRelative(root, destRelative) ?: run {
+    val sanitized = Validator.sanitizeDestination(root, dest) ?: run {
       _uiState.update {
-        it.copy(feedbackMessage = "Destination must stay inside the selected root folder.")
+        it.copy(
+          feedbackMessage =
+            "Choose a valid folder inside storage (not Trash, Android/data, Android/obb, or hidden folders)."
+        )
       }
       return false
     }
@@ -230,14 +326,27 @@ class PlanReviewViewModel(
       } catch (_: Exception) {
         return false
       }
-    if (!picked.startsWith(normalizedRoot) || picked == normalizedRoot) {
+    val storageRoot = com.example.filecommander.util.PathTokens.storageRootOrNull()
+    val candidateDest: String? =
+      when {
+        picked.startsWith(normalizedRoot) && picked != normalizedRoot -> {
+          normalizedRoot.relativize(picked).toString().replace('\\', '/')
+        }
+        storageRoot != null && picked.startsWith(storageRoot) && picked != storageRoot -> {
+          com.example.filecommander.util.PathTokens.toTokenized(picked)
+        }
+        else -> null
+      }
+    if (candidateDest == null || Validator.resolveDestination(normalizedRoot, candidateDest) == null) {
       _uiState.update {
-        it.copy(feedbackMessage = "Destination must stay inside the selected root folder.")
+        it.copy(
+          feedbackMessage =
+            "Choose a valid folder inside storage (not Trash, Android/data, Android/obb, or hidden folders)."
+        )
       }
       return false
     }
-    val relative = normalizedRoot.relativize(picked).toString().replace('\\', '/')
-    return setMoveDestination(fileId, relative)
+    return setMoveDestination(fileId, candidateDest)
   }
 
   fun setRenameBase(fileId: Int, rawBaseName: String) {
@@ -314,9 +423,13 @@ class PlanReviewViewModel(
     viewModelScope.launch {
       _uiState.update { it.copy(isRetryingBatches = true) }
       try {
+        val existingRules =
+          withContext(ioDispatcher) {
+            runCatching { loadRules() }.getOrDefault(emptyList())
+          }
         val originalBatches =
           withContext(Dispatchers.Default) {
-            PayloadBuilder.buildBatches(root, allEntries, state.userInstruction)
+            PayloadBuilder.buildBatches(root, allEntries, state.userInstruction, existingRules)
           }
         val entriesToRetry =
           originalBatches
@@ -329,11 +442,12 @@ class PlanReviewViewModel(
         }
 
         val retryPlan =
-          withContext(Dispatchers.IO) {
+          withContext(ioDispatcher) {
             planner.plan(
               root = root,
               entries = entriesToRetry,
               userInstruction = state.userInstruction,
+              existingRules = existingRules,
             )
           }
 
@@ -386,6 +500,9 @@ class PlanReviewViewModel(
             fallbackCategory = unrecognized?.fallbackCategory,
             fromAi = true,
             hasAssignment = unrecognized == null,
+            fromRuleName = action.fromRuleName,
+            conflictPolicy = action.conflictPolicy,
+            pruneBoundaryPath = action.pruneBoundaryPath,
           )
       }
 
@@ -410,10 +527,19 @@ class PlanReviewViewModel(
 
       val mergedFolders = LinkedHashSet(state.folders)
       mergedFolders.addAll(retryPlan.folders.filter { it !in state.removedFolders })
+      val mergedCaptions = state.folderCaptions.toMutableMap()
+      for ((dest, caption) in retryPlan.folderCaptions) {
+        val key =
+          state.root?.let { com.example.filecommander.util.PathTokens.toNoteKey(dest, it) } ?: dest
+        if (key !in mergedCaptions) {
+          mergedCaptions[key] = caption
+        }
+      }
 
       state.copy(
         items = mutableItems,
         folders = mergedFolders.toList(),
+        folderCaptions = mergedCaptions,
         rejections = state.rejections + retryPlan.rejections,
         failedBatches = retryPlan.failedBatches,
       )
@@ -438,16 +564,17 @@ class PlanReviewViewModel(
 
       when (item.actionType) {
         ActionType.MOVE -> {
-          val safeDest = Validator.sanitizeDestRelative(normalizedRoot, item.destRelative) ?: continue
-          val destDir = normalizedRoot.resolve(safeDest).normalize()
-          if (!destDir.startsWith(normalizedRoot) || destDir == normalizedRoot) continue
+          val rawDest = item.destRelative ?: continue
+          val destDir = Validator.resolveDestination(normalizedRoot, rawDest) ?: continue
           ops.add(
             com.example.filecommander.engine.ops.MoveOp(
               source = source,
               destDir = destDir,
               finalName = finalName,
-              conflictPolicy = com.example.filecommander.data.ConflictPolicy.RENAME,
+              conflictPolicy = item.conflictPolicy ?: ConflictPolicy.RENAME,
               root = normalizedRoot,
+              rawDestination = rawDest,
+              pruneBoundary = item.pruneBoundaryPath?.let { Paths.get(it) },
             )
           )
         }
@@ -493,6 +620,9 @@ class PlanReviewViewModel(
           reason = item.reason,
           extensionChanged = item.extensionChanged,
           fromAi = item.fromAi,
+          fromRuleName = item.fromRuleName,
+          conflictPolicy = item.conflictPolicy,
+          pruneBoundaryPath = item.pruneBoundaryPath,
         )
       }
 
@@ -510,7 +640,7 @@ class PlanReviewViewModel(
 
   private fun buildInitialState(session: AiPlanSession): PlanReviewUiState {
     val plan = session.plan
-    val entriesById = session.entries.associateBy { it.id }
+    val entriesById = mergeEntries(session.entries, plan.extraEntries).associateBy { it.id }
     val unrecognizedById = plan.unrecognized.associateBy { it.fileId }
     val items = linkedMapOf<Int, ReviewItem>()
 
@@ -539,6 +669,9 @@ class PlanReviewViewModel(
           fallbackCategory = unrec?.fallbackCategory,
           fromAi = action.fromAi,
           hasAssignment = unrec == null,
+          fromRuleName = action.fromRuleName,
+          conflictPolicy = action.conflictPolicy,
+          pruneBoundaryPath = action.pruneBoundaryPath,
         )
     }
 
@@ -578,12 +711,19 @@ class PlanReviewViewModel(
         )
     }
 
+    val initialCaptions = linkedMapOf<String, String>()
+    for ((dest, caption) in plan.folderCaptions) {
+      val key = com.example.filecommander.util.PathTokens.toNoteKey(dest, plan.root) ?: dest
+      initialCaptions[key] = caption
+    }
+
     return PlanReviewUiState(
       hasSession = true,
       root = plan.root,
       userInstruction = session.userInstruction,
       summary = plan.summary,
       folders = plan.folders,
+      folderCaptions = initialCaptions,
       items = items,
       rejections = plan.rejections,
       failedBatches = plan.failedBatches,
@@ -598,6 +738,7 @@ class PlanReviewViewModel(
           PlanReviewViewModel(
             sessionHolder = ServiceLocator.aiPlanSessionHolder,
             planner = Planner(ServiceLocator.geminiClient),
+            loadRules = { ServiceLocator.ruleRepository.rules.first() },
           )
             as T
       }

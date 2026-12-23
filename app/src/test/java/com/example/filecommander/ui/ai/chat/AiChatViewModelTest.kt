@@ -95,7 +95,7 @@ class AiChatViewModelTest {
     """
     {
       "summary": "Sorted docs, renamed photo, trashed installer",
-      "folders": ["Documents"],
+      "folders": [{"path": "Documents", "caption": "PDF documents"}],
       "actions": [
         {"id": 1, "action": "move", "dest": "Documents", "reason": "PDF doc"},
         {"id": 2, "action": "rename", "newName": "holiday_photo", "reason": "Cleaner name"},
@@ -423,7 +423,7 @@ class AiChatViewModelTest {
       """
       {
         "summary": "Moved PDF",
-        "folders": ["Docs"],
+        "folders": [{"path": "Docs", "caption": "Organized docs"}],
         "actions": [{"id": 1, "action": "move", "dest": "Docs"}],
         "unrecognized": []
       }

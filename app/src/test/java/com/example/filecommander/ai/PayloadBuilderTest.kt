@@ -98,11 +98,12 @@ class PayloadBuilderTest {
 
     val entries = sampleEntries(1, root)
     val batch = PayloadBuilder.buildBatches(root, entries, "Keep folders").single()
+    val parsed = Json.parseToJsonElement(batch.payloadJson).jsonObject
+    assertEquals("{STORAGE}", parsed["storageRoot"]!!.jsonPrimitive.content)
     val folders =
-      Json.parseToJsonElement(batch.payloadJson)
-        .jsonObject["existingFolders"]!!
+      parsed["existingFolders"]!!
         .jsonArray
-        .map { it.jsonPrimitive.content }
+        .map { it.jsonObject["path"]!!.jsonPrimitive.content }
 
     assertEquals(40, folders.size)
     assertTrue(folders.contains("Alpha"))
@@ -110,6 +111,116 @@ class PayloadBuilderTest {
     assertFalse(folders.any { it.contains("TooDeepDepth3") })
     assertFalse(folders.any { it.startsWith(".") })
     assertFalse(folders.any { it.contains(".filecommander_trash") })
+  }
+
+  @Test
+  fun `existingFolders includes tokenized storage folders and saved captions and skips Android and hidden`() =
+    kotlinx.coroutines.test.runTest {
+      val storage = tempFolder.newFolder("StorageRoot").toPath().toAbsolutePath().normalize()
+      val root = storage.resolve("Download")
+      Files.createDirectories(root)
+      Files.createDirectories(storage.resolve("PDFs"))
+      Files.createDirectories(storage.resolve("APKs/Apps"))
+      Files.createDirectories(storage.resolve("Android/data"))
+      Files.createDirectories(storage.resolve(".filecommander_trash/run1"))
+      Files.createDirectories(storage.resolve(".hidden"))
+      Files.writeString(storage.resolve(".filecommander_folders.json"), "{}")
+      Files.writeString(root.resolve("doc.pdf"), "pdf")
+      Files.writeString(root.resolve(".filecommander_folders.json"), "{}")
+
+      com.example.filecommander.util.PathTokens.setStorageRootForTest(storage)
+      try {
+        com.example.filecommander.util.FolderNoteStore.saveMerged(
+          mapOf("{STORAGE}/APKs/Apps" to "app installers grouped by type")
+        )
+
+        val entries = sampleEntries(1, root)
+        val batch = PayloadBuilder.buildBatches(root, entries, "Sort").single()
+        val parsed = Json.parseToJsonElement(batch.payloadJson).jsonObject
+        assertEquals("{STORAGE}", parsed["storageRoot"]!!.jsonPrimitive.content)
+
+        val folderObjs = parsed["existingFolders"]!!.jsonArray.map { it.jsonObject }
+        val byPath = folderObjs.associate {
+          it["path"]!!.jsonPrimitive.content to it["caption"]?.jsonPrimitive?.content
+        }
+
+        assertEquals("app installers grouped by type", byPath["{STORAGE}/APKs/Apps"])
+        assertTrue(byPath.containsKey("{STORAGE}/PDFs"))
+        assertFalse(byPath.keys.any { it.contains("Android") })
+        assertFalse(byPath.keys.any { it.contains(".filecommander_trash") })
+        assertFalse(byPath.keys.any { it.contains(".filecommander_folders.json") })
+        assertFalse(byPath.keys.any { it.contains(".hidden") })
+
+        // Verify FileScan and FileScanner skip both .filecommander_folders.json and .filecommander_trash
+        val scannedAi = FileScan.scan(storage, recursive = true)
+        assertFalse(scannedAi.any { it.relativePath.contains(".filecommander_folders.json") })
+        assertFalse(scannedAi.any { it.relativePath.contains(".filecommander_trash") })
+
+        val rule =
+          com.example.filecommander.data.Rule(
+            id = "r1",
+            name = "All",
+            enabled = true,
+            sourceFolders = listOf(storage.toString()),
+            recursive = true,
+            destinationFolder = storage.resolve("PDFs").toString(),
+            conditions = listOf(com.example.filecommander.data.Condition.ExtensionIn(setOf("pdf", "json"))),
+          )
+        val compiled = com.example.filecommander.engine.compileRule(rule)
+        val scannedEngine = com.example.filecommander.engine.scan(compiled)
+        assertFalse(scannedEngine.any { it.fileName.toString() == ".filecommander_folders.json" })
+        assertFalse(scannedEngine.any { it.toString().contains(".filecommander_trash") })
+      } finally {
+        com.example.filecommander.util.PathTokens.setStorageRootForTest(null)
+      }
+    }
+
+  @Test
+  fun `existingRules serializes up to 40 rules including disabled with tokenized paths and capped conditions`() {
+    val storage = tempFolder.newFolder("StorageRules").toPath().toAbsolutePath().normalize()
+    val root = storage.resolve("Download")
+    java.nio.file.Files.createDirectories(root)
+    com.example.filecommander.util.PathTokens.setStorageRootForTest(storage)
+    try {
+      val manyExtensions = (1..40).map { "ext$it" }.toSet()
+      val rules =
+        (1..45).map { idx ->
+          com.example.filecommander.data.Rule(
+            id = "r$idx",
+            name = "Rule $idx",
+            enabled = idx % 2 == 1,
+            sourceFolders = listOf(storage.resolve("Download").toString()),
+            recursive = idx % 2 == 0,
+            destinationFolder = storage.resolve("Sorted/R$idx").toString(),
+            conflictPolicy =
+              if (idx == 1) com.example.filecommander.data.ConflictPolicy.SKIP
+              else com.example.filecommander.data.ConflictPolicy.RENAME,
+            conditions = listOf(com.example.filecommander.data.Condition.ExtensionIn(manyExtensions)),
+          )
+        }
+      val batch =
+        PayloadBuilder.buildBatches(root, sampleEntries(1, root), "Apply rules", rules).single()
+      val parsed = Json.parseToJsonElement(batch.payloadJson).jsonObject
+      val ruleArr = parsed["existingRules"]!!.jsonArray
+      assertEquals(PayloadBuilder.MAX_EXISTING_RULES, ruleArr.size)
+
+      val first = ruleArr[0].jsonObject
+      assertEquals("Rule 1", first["name"]!!.jsonPrimitive.content)
+      assertEquals("true", first["enabled"]!!.jsonPrimitive.content)
+      assertEquals("{STORAGE}/Download", first["sourceFolders"]!!.jsonArray[0].jsonPrimitive.content)
+      assertEquals("{STORAGE}/Sorted/R1", first["destination"]!!.jsonPrimitive.content)
+      assertEquals("false", first["recursive"]!!.jsonPrimitive.content)
+      assertEquals("SKIP", first["conflictPolicy"]!!.jsonPrimitive.content)
+      assertTrue(
+        first["conditions"]!!.jsonPrimitive.content.length <= PayloadBuilder.MAX_RULE_CONDITION_CHARS
+      )
+
+      val second = ruleArr[1].jsonObject
+      assertEquals("false", second["enabled"]!!.jsonPrimitive.content)
+      assertEquals("true", second["recursive"]!!.jsonPrimitive.content)
+    } finally {
+      com.example.filecommander.util.PathTokens.setStorageRootForTest(null)
+    }
   }
 
   @Test

@@ -12,6 +12,7 @@ import com.example.filecommander.ai.plan.AiPlanSessionHolder
 import com.example.filecommander.ai.plan.Planner
 import com.example.filecommander.ai.trash.TrashManager
 import com.example.filecommander.ai.trash.TrashSummary
+import com.example.filecommander.data.Rule
 import com.example.filecommander.data.ServiceLocator
 import java.nio.file.Paths
 import java.util.concurrent.atomic.AtomicBoolean
@@ -21,6 +22,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -69,6 +71,7 @@ class AiOrganizeViewModel(
   private val aiSettingsRepository: AiSettingsRepository,
   private val planner: Planner,
   private val sessionHolder: AiPlanSessionHolder,
+  private val loadRules: suspend () -> List<Rule> = { emptyList() },
 ) : ViewModel() {
 
   private val _uiState = MutableStateFlow(AiOrganizeUiState())
@@ -191,9 +194,14 @@ class AiOrganizeViewModel(
             return@launch
           }
 
+          val existingRules =
+            withContext(Dispatchers.IO) {
+              runCatching { loadRules() }.getOrDefault(emptyList())
+            }
+
           val batchCount =
             withContext(Dispatchers.Default) {
-              PayloadBuilder.buildBatches(root, entries, instruction).size
+              PayloadBuilder.buildBatches(root, entries, instruction, existingRules).size
             }
 
           _uiState.update {
@@ -228,6 +236,7 @@ class AiOrganizeViewModel(
                   }
                 },
                 isCancelled = { cancelFlag.get() },
+                existingRules = existingRules,
               )
             }
 
@@ -283,6 +292,7 @@ class AiOrganizeViewModel(
             aiSettingsRepository = ServiceLocator.aiSettingsRepository,
             planner = Planner(ServiceLocator.geminiClient),
             sessionHolder = ServiceLocator.aiPlanSessionHolder,
+            loadRules = { ServiceLocator.ruleRepository.rules.first() },
           )
             as T
       }

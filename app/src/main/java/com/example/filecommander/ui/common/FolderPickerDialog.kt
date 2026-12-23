@@ -68,6 +68,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import com.example.R
+import com.example.filecommander.util.FolderNote
+import com.example.filecommander.util.FolderNoteStore
+import com.example.filecommander.util.PathTokens
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -128,6 +131,11 @@ fun FolderPickerDialog(
   var childDirs by remember { mutableStateOf<List<File>>(emptyList()) }
   var isLoading by remember { mutableStateOf(false) }
   var readError by remember { mutableStateOf(false) }
+  var savedCaptions by remember { mutableStateOf<Map<String, FolderNote>>(emptyMap()) }
+
+  LaunchedEffect(rootDir) {
+    savedCaptions = withContext(Dispatchers.IO) { FolderNoteStore.loadAll() }
+  }
 
   LaunchedEffect(currentDir, hasStorageAccess) {
     if (!hasStorageAccess) {
@@ -387,14 +395,32 @@ fun FolderPickerDialog(
                       tint = MaterialTheme.colorScheme.primary,
                       modifier = Modifier.size(24.dp),
                     )
-                    Text(
-                      text = folder.name,
-                      style = MaterialTheme.typography.bodyLarge,
-                      color = MaterialTheme.colorScheme.onSurface,
-                      maxLines = 1,
-                      overflow = TextOverflow.Ellipsis,
+                    val caption =
+                      remember(folder.absolutePath, savedCaptions) {
+                        val key = PathTokens.toNoteKey(folder.absolutePath)
+                        if (key != null) savedCaptions[key]?.caption else null
+                      }
+                    Column(
                       modifier = Modifier.weight(1f),
-                    )
+                      verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                      Text(
+                        text = folder.name,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                      if (!caption.isNullOrBlank()) {
+                        Text(
+                          text = caption,
+                          style = MaterialTheme.typography.labelSmall,
+                          color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                          maxLines = 1,
+                          overflow = TextOverflow.Ellipsis,
+                        )
+                      }
+                    }
                     Icon(
                       imageVector = Icons.Rounded.ChevronRight,
                       contentDescription = null,

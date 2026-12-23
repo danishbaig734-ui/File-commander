@@ -17,6 +17,8 @@ data class MoveOp(
   val finalName: String,
   val conflictPolicy: ConflictPolicy = ConflictPolicy.RENAME,
   val root: Path? = null,
+  val rawDestination: String? = null,
+  val pruneBoundary: Path? = null,
 ) : FileOp()
 
 data class RenameOp(

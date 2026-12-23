@@ -1,5 +1,6 @@
 package com.example.filecommander.ui.ai.chat
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,9 +23,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -33,6 +37,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
@@ -40,12 +48,15 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.filecommander.ui.theme.DarkSuccess
 import com.example.filecommander.ui.theme.DarkSuccessContainer
 import com.example.filecommander.ui.theme.LightSuccess
 import com.example.filecommander.ui.theme.LightSuccessContainer
+import com.example.filecommander.util.PathTokens
+import java.nio.file.Paths
 
 private val UserBubbleShape =
   RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 6.dp)
@@ -254,6 +265,82 @@ private fun AiPlanBubble(
           PlanCountBadge(
             text = stringResource(R.string.ai_chat_count_folders, message.folderCount)
           )
+          if (message.rulesApplied.isNotEmpty()) {
+            Surface(
+              shape = RoundedCornerShape(999.dp),
+              color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+              contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+              modifier = Modifier.testTag("chat_plan_rules_chip"),
+            ) {
+              Text(
+                text =
+                  stringResource(
+                    R.string.ai_chat_rules_applied,
+                    message.rulesApplied.joinToString(", "),
+                  ),
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+              )
+            }
+          }
+        }
+
+        if (message.folderCaptions.isNotEmpty()) {
+          var tagsExpanded by remember(message.id) { mutableStateOf(false) }
+          val rootPath = remember(message.root) { runCatching { Paths.get(message.root) }.getOrNull() }
+          Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            TextButton(
+              onClick = { tagsExpanded = !tagsExpanded },
+              contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+              modifier = Modifier.heightIn(min = 48.dp).testTag("chat_plan_tags_toggle"),
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.Tag,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(14.dp),
+              )
+              Spacer(modifier = Modifier.width(4.dp))
+              Text(
+                text =
+                  if (tagsExpanded) {
+                    stringResource(R.string.ai_chat_tags_toggle_hide)
+                  } else {
+                    stringResource(R.string.ai_chat_tags_toggle_show, message.folderCaptions.size)
+                  },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+              Spacer(modifier = Modifier.width(2.dp))
+              Icon(
+                imageVector =
+                  if (tagsExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp),
+              )
+            }
+            AnimatedVisibility(visible = tagsExpanded) {
+              Column(
+                modifier = Modifier.fillMaxWidth().padding(start = 6.dp, bottom = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+              ) {
+                message.folderCaptions.entries.forEach { (folder, caption) ->
+                  val displayFolder =
+                    rootPath?.let { PathTokens.displayDestination(folder, it) } ?: folder
+                  Text(
+                    text = "$displayFolder — $caption",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+              }
+            }
+          }
         }
 
         when (message.status) {

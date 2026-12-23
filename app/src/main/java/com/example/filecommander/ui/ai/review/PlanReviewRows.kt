@@ -1,6 +1,7 @@
 package com.example.filecommander.ui.ai.review
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -49,6 +51,9 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.filecommander.ai.plan.ActionType
 import com.example.filecommander.ai.plan.Validator
+import com.example.filecommander.util.FolderNoteStore
+import com.example.filecommander.util.PathTokens
+import java.nio.file.Path
 
 @Composable
 internal fun SectionHeader(
@@ -102,11 +107,17 @@ internal fun SectionHeader(
 @Composable
 internal fun ActionItemRow(
   item: ReviewItem,
+  selectedRoot: Path?,
+  destinationCaption: String?,
   planFolders: List<String>,
+  captionFor: (String) -> String?,
   showDestinationChip: Boolean,
+  showCaptions: Boolean,
   onToggleChecked: (Boolean) -> Unit,
+  onDestinationChipClick: () -> Unit,
   onSelectFolder: (String) -> Unit,
   onBrowseFolder: () -> Unit,
+  onEditCaption: () -> Unit,
   onRenameClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -186,6 +197,23 @@ internal fun ActionItemRow(
           }
         }
 
+        if (!item.fromRuleName.isNullOrBlank()) {
+          Surface(
+            shape = MaterialTheme.shapes.extraSmall,
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+            modifier = Modifier.testTag("review_rule_badge_${item.fileId}"),
+          ) {
+            Text(
+              text = stringResource(R.string.review_rule_badge, item.fromRuleName),
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onPrimaryContainer,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+          }
+        }
+
         if (!item.reason.isNullOrBlank()) {
           Text(
             text = item.reason,
@@ -195,16 +223,19 @@ internal fun ActionItemRow(
         }
 
         if (showDestinationChip && !item.destRelative.isNullOrBlank()) {
-          FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-          ) {
-            Box {
+          val displayDest =
+            selectedRoot?.let { PathTokens.displayDestination(item.destRelative, it) }
+              ?: item.destRelative
+          Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(0.dp),
+            ) {
               AssistChip(
-                onClick = { showDestMenu = true },
+                onClick = onDestinationChipClick,
                 label = {
                   Text(
-                    text = item.destRelative,
+                    text = displayDest,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                   )
@@ -216,44 +247,103 @@ internal fun ActionItemRow(
                     modifier = Modifier.size(16.dp),
                   )
                 },
-                trailingIcon = {
-                  Icon(
-                    imageVector = Icons.Rounded.ArrowDropDown,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                  )
-                },
                 modifier = Modifier.heightIn(min = 48.dp).testTag("review_dest_chip_${item.fileId}"),
               )
-              DropdownMenu(
-                expanded = showDestMenu,
-                onDismissRequest = { showDestMenu = false },
-              ) {
-                planFolders.forEach { folder ->
+              Box {
+                IconButton(
+                  onClick = { showDestMenu = true },
+                  modifier = Modifier.testTag("review_dest_menu_${item.fileId}"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.ArrowDropDown,
+                    contentDescription = stringResource(R.string.cd_destination_options, displayDest),
+                    modifier = Modifier.size(20.dp),
+                  )
+                }
+                DropdownMenu(
+                  expanded = showDestMenu,
+                  onDismissRequest = { showDestMenu = false },
+                ) {
+                  planFolders.forEach { folder ->
+                    val folderLabel =
+                      selectedRoot?.let { PathTokens.displayDestination(folder, it) } ?: folder
+                    val folderCaption = captionFor(folder)
+                    DropdownMenuItem(
+                      text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                          Text(
+                            text = folderLabel,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                          )
+                          if (!folderCaption.isNullOrBlank()) {
+                            Text(
+                              text = folderCaption,
+                              style = MaterialTheme.typography.labelSmall,
+                              color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                              maxLines = 1,
+                              overflow = TextOverflow.Ellipsis,
+                            )
+                          }
+                        }
+                      },
+                      leadingIcon = {
+                        Icon(imageVector = Icons.Rounded.Folder, contentDescription = null)
+                      },
+                      onClick = {
+                        showDestMenu = false
+                        onSelectFolder(folder)
+                      },
+                    )
+                  }
+                  if (planFolders.isNotEmpty()) {
+                    HorizontalDivider()
+                  }
                   DropdownMenuItem(
-                    text = { Text(text = folder) },
+                    text = { Text(text = stringResource(R.string.review_choose_folder_ellipsis)) },
                     leadingIcon = {
-                      Icon(imageVector = Icons.Rounded.Folder, contentDescription = null)
+                      Icon(imageVector = Icons.Rounded.FolderOpen, contentDescription = null)
                     },
                     onClick = {
                       showDestMenu = false
-                      onSelectFolder(folder)
+                      onBrowseFolder()
                     },
                   )
                 }
-                if (planFolders.isNotEmpty()) {
-                  HorizontalDivider()
+              }
+            }
+            if (showCaptions && !destinationCaption.isNullOrBlank()) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                Box(
+                  modifier =
+                    Modifier.weight(1f, fill = false)
+                      .heightIn(min = 48.dp)
+                      .clickable(onClick = onEditCaption)
+                      .padding(horizontal = 2.dp),
+                  contentAlignment = Alignment.CenterStart,
+                ) {
+                  Text(
+                    text = destinationCaption,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.68f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
                 }
-                DropdownMenuItem(
-                  text = { Text(text = stringResource(R.string.review_choose_folder_ellipsis)) },
-                  leadingIcon = {
-                    Icon(imageVector = Icons.Rounded.FolderOpen, contentDescription = null)
-                  },
-                  onClick = {
-                    showDestMenu = false
-                    onBrowseFolder()
-                  },
-                )
+                IconButton(
+                  onClick = onEditCaption,
+                  modifier = Modifier.testTag("review_item_caption_edit_${item.fileId}"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.Edit,
+                    contentDescription = stringResource(R.string.cd_edit_folder_caption, displayDest),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(14.dp),
+                  )
+                }
               }
             }
           }
@@ -329,8 +419,10 @@ internal fun TrashItemRow(
 @Composable
 internal fun UnassignedItemRow(
   item: ReviewItem,
+  selectedRoot: Path?,
   noteText: String?,
   planFolders: List<String>,
+  captionFor: (String) -> String?,
   onToggleChecked: (Boolean) -> Unit,
   onAssignFolder: (String) -> Unit,
   onAssignBrowseFolder: () -> Unit,
@@ -344,7 +436,11 @@ internal fun UnassignedItemRow(
   val assignmentLabel =
     when {
       !item.hasAssignment -> null
-      item.actionType == ActionType.MOVE -> "→ ${item.destRelative.orEmpty()}"
+      item.actionType == ActionType.MOVE -> {
+        val raw = item.destRelative.orEmpty()
+        val display = selectedRoot?.let { PathTokens.displayDestination(raw, it) } ?: raw
+        "→ $display"
+      }
       item.actionType == ActionType.RENAME ->
         "Rename → ${Validator.finalFileName(item.newNameBase.orEmpty(), item.originalFileName)}"
       item.actionType == ActionType.TRASH -> stringResource(R.string.review_assign_trash)
@@ -456,8 +552,28 @@ internal fun UnassignedItemRow(
               onDismissRequest = { showAssignMenu = false },
             ) {
               planFolders.forEach { folder ->
+                val folderLabel =
+                  selectedRoot?.let { PathTokens.displayDestination(folder, it) } ?: folder
+                val folderCaption = captionFor(folder)
                 DropdownMenuItem(
-                  text = { Text(text = folder) },
+                  text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                      Text(
+                        text = folderLabel,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                      if (!folderCaption.isNullOrBlank()) {
+                        Text(
+                          text = folderCaption,
+                          style = MaterialTheme.typography.labelSmall,
+                          color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                          maxLines = 1,
+                          overflow = TextOverflow.Ellipsis,
+                        )
+                      }
+                    }
+                  },
                   leadingIcon = {
                     Icon(imageVector = Icons.Rounded.Folder, contentDescription = null)
                   },
@@ -572,6 +688,156 @@ internal fun RenameFileDialog(
       TextButton(
         onClick = onDismiss,
         modifier = Modifier.testTag("review_rename_cancel"),
+      ) {
+        Text(text = stringResource(R.string.common_cancel))
+      }
+    },
+  )
+}
+
+@Composable
+internal fun DestinationPathDialog(
+  displayLabel: String,
+  fullPath: String,
+  caption: String?,
+  onDismiss: () -> Unit,
+  onChangeFolder: () -> Unit,
+  onEditCaption: () -> Unit,
+) {
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text(text = stringResource(R.string.review_dest_dialog_title)) },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+          text = displayLabel,
+          style = MaterialTheme.typography.titleSmall,
+          color = MaterialTheme.colorScheme.primary,
+          fontWeight = FontWeight.SemiBold,
+        )
+        Surface(
+          shape = MaterialTheme.shapes.small,
+          color = MaterialTheme.colorScheme.surfaceContainerHigh,
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Column(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            Text(
+              text = stringResource(R.string.review_dest_full_path_label),
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+              text = fullPath,
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurface,
+              modifier = Modifier.testTag("review_dest_full_path_text"),
+            )
+          }
+        }
+        if (!caption.isNullOrBlank()) {
+          Text(
+            text = caption,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+        Row(
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          OutlinedButton(
+            onClick = onChangeFolder,
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("review_dest_dialog_browse"),
+          ) {
+            Text(text = stringResource(R.string.review_dest_change_folder), maxLines = 1)
+          }
+          OutlinedButton(
+            onClick = onEditCaption,
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("review_dest_dialog_caption"),
+          ) {
+            Text(
+              text =
+                if (caption.isNullOrBlank()) {
+                  stringResource(R.string.review_caption_add_action)
+                } else {
+                  stringResource(R.string.review_caption_edit_action)
+                },
+              maxLines = 1,
+            )
+          }
+        }
+      }
+    },
+    confirmButton = {
+      TextButton(
+        onClick = onDismiss,
+        modifier = Modifier.testTag("review_dest_dialog_close"),
+      ) {
+        Text(text = stringResource(R.string.common_ok))
+      }
+    },
+  )
+}
+
+@Composable
+internal fun EditFolderCaptionDialog(
+  folderDisplayLabel: String,
+  initialCaption: String,
+  onDismiss: () -> Unit,
+  onConfirm: (String) -> Unit,
+) {
+  var draft by remember(folderDisplayLabel, initialCaption) { mutableStateOf(initialCaption) }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text(text = stringResource(R.string.review_caption_edit_title)) },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+          text = folderDisplayLabel,
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 2,
+          overflow = TextOverflow.Ellipsis,
+        )
+        OutlinedTextField(
+          value = draft,
+          onValueChange = { next ->
+            val singleLine = next.replace('\n', ' ').replace('\r', ' ')
+            if (singleLine.length <= FolderNoteStore.MAX_CAPTION_CHARS) {
+              draft = singleLine
+            }
+          },
+          label = { Text(text = stringResource(R.string.review_caption_label)) },
+          placeholder = { Text(text = stringResource(R.string.review_caption_placeholder)) },
+          supportingText = {
+            Text(
+              text =
+                "${stringResource(R.string.review_caption_helper)} (${draft.length}/${FolderNoteStore.MAX_CAPTION_CHARS})",
+            )
+          },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth().testTag("review_caption_input"),
+        )
+      }
+    },
+    confirmButton = {
+      TextButton(
+        onClick = { onConfirm(draft) },
+        modifier = Modifier.testTag("review_caption_save"),
+      ) {
+        Text(text = stringResource(R.string.review_caption_save))
+      }
+    },
+    dismissButton = {
+      TextButton(
+        onClick = onDismiss,
+        modifier = Modifier.testTag("review_caption_cancel"),
       ) {
         Text(text = stringResource(R.string.common_cancel))
       }

@@ -30,6 +30,9 @@ object Validator {
     rawActions: List<RawPlanAction>,
     rawUnrecognized: List<RawUnrecognized>,
     failedBatches: List<Int> = emptyList(),
+    rawFolderNotes: List<RawFolderNote> = emptyList(),
+    rawFolderCaptions: List<RawFolderNote> = emptyList(),
+    existingCaptions: Map<String, String> = emptyMap(),
   ): AiPlan {
     val entriesById = entries.associateBy { it.id }
     val seenActionIds = mutableSetOf<Int>()
@@ -99,7 +102,7 @@ object Validator {
         }
 
         ActionType.MOVE -> {
-          val safeDest = sanitizeDestRelative(root, raw.dest)
+          val safeDest = sanitizeDestination(root, raw.dest)
           if (safeDest == null) {
             rejections.add(PlanRejection(id, raw.toString(), "Invalid or unsafe destination path"))
             continue
@@ -126,12 +129,54 @@ object Validator {
     }
 
     val dedupedFolders = LinkedHashSet<String>()
-    for (folder in rawFolders) {
-      sanitizeDestRelative(root, folder)?.let { dedupedFolders.add(it) }
+    val validatedCaptions = linkedMapOf<String, String>()
+
+    // 1. Seed with existing FolderNoteStore captions (normalized by note key)
+    val normalizedExisting = linkedMapOf<String, String>()
+    for ((rawPath, rawCaption) in existingCaptions) {
+      val clean = com.example.filecommander.util.FolderNoteStore.sanitizeCaption(rawCaption) ?: continue
+      val key = com.example.filecommander.util.PathTokens.toNoteKey(rawPath, root) ?: rawPath
+      normalizedExisting[key] = clean
     }
+
+    // 2. Collect folders from rawFolders (strings) and rawFolderNotes (objects with captions)
+    for (folder in rawFolders) {
+      sanitizeDestination(root, folder)?.let { dedupedFolders.add(it) }
+    }
+    for (note in rawFolderNotes) {
+      val safePath = sanitizeDestination(root, note.path) ?: continue
+      dedupedFolders.add(safePath)
+      val key = com.example.filecommander.util.PathTokens.toNoteKey(safePath, root) ?: safePath
+      val cleanCaption = com.example.filecommander.util.FolderNoteStore.sanitizeCaption(note.caption)
+      if (cleanCaption != null) {
+        validatedCaptions[key] = cleanCaption
+      }
+    }
+
+    // 3. Merge explicit folderCaptions[] entries
+    for (note in rawFolderCaptions) {
+      val safePath = sanitizeDestination(root, note.path) ?: continue
+      val key = com.example.filecommander.util.PathTokens.toNoteKey(safePath, root) ?: safePath
+      val cleanCaption = com.example.filecommander.util.FolderNoteStore.sanitizeCaption(note.caption) ?: continue
+      if (key !in validatedCaptions) {
+        validatedCaptions[key] = cleanCaption
+      }
+    }
+
+    // 4. Add move action destinations
     for (action in validActions) {
       if (action.type == ActionType.MOVE && !action.destRelative.isNullOrEmpty()) {
         dedupedFolders.add(action.destRelative)
+      }
+    }
+
+    // 5. Ensure every folder has a caption: AI caption -> existing FolderNoteStore caption -> fallback
+    for (folder in dedupedFolders) {
+      val key = com.example.filecommander.util.PathTokens.toNoteKey(folder, root) ?: folder
+      if (key !in validatedCaptions) {
+        validatedCaptions[key] =
+          normalizedExisting[key]
+            ?: com.example.filecommander.util.FolderNoteStore.fallbackCaption(folder)
       }
     }
 
@@ -165,21 +210,30 @@ object Validator {
       unmentioned = unmentioned,
       rejections = rejections,
       failedBatches = failedBatches.distinct().sorted(),
+      folderCaptions = validatedCaptions,
     )
   }
 
   /**
-   * Validates and normalizes a relative destination directory path beneath [root].
-   * Returns `null` if blank, absolute, contains empty segments, contains `.` or `..`, or
-   * escapes [root].
+   * Resolves a destination string (`Documents/Invoices`, `{STORAGE}/PDFs`, or an absolute path
+   * under external storage) to a safe normalized [Path].
+   *
+   * Rejects:
+   * - blank strings, control chars, Windows drive prefixes, empty/`.`/`..` segments
+   * - exact `{STORAGE}` or external storage root itself
+   * - absolute paths outside external storage root
+   * - unified trash root and anything inside it
+   * - the hidden folder captions file (`<storageRoot>/.filecommander_folders.json`)
+   * - hidden dot-folders under storage/selected root
+   * - anything rejected by [com.example.filecommander.ui.common.FolderGuard] (`Android/data`, `Android/obb`, etc.)
    */
-  fun sanitizeDestRelative(root: Path, rawDest: String?): String? {
+  fun resolveDestination(root: Path, rawDest: String?): Path? {
     val trimmed = rawDest?.trim() ?: return null
-    if (trimmed.isEmpty() || trimmed.contains('\u0000')) {
+    if (trimmed.isEmpty() || trimmed.any { it.code < 0x20 }) {
       return null
     }
     val normalizedSlashes = trimmed.replace('\\', '/')
-    if (normalizedSlashes.startsWith("/") || WINDOWS_DRIVE_PREFIX.matches(normalizedSlashes)) {
+    if (WINDOWS_DRIVE_PREFIX.matches(normalizedSlashes)) {
       return null
     }
     val withoutTrailingSlash =
@@ -188,21 +242,136 @@ object Validator {
       } else {
         normalizedSlashes
       }
-    val segments = withoutTrailingSlash.split('/')
-    if (segments.any { it.isEmpty() || it == "." || it == ".." }) {
+
+    val normalizedRoot = root.toAbsolutePath().normalize()
+    val storageRoot = com.example.filecommander.util.PathTokens.storageRootOrNull()
+    val unifiedTrashRoot = com.example.filecommander.util.PathTokens.unifiedTrashRootOrNull()
+    val notesFile = com.example.filecommander.util.PathTokens.folderNotesFileOrNull()
+
+    val resolved: Path =
+      try {
+        when {
+          withoutTrailingSlash == com.example.filecommander.util.PathTokens.STORAGE_TOKEN -> {
+            return null
+          }
+          withoutTrailingSlash.startsWith("${com.example.filecommander.util.PathTokens.STORAGE_TOKEN}/") -> {
+            val storage = storageRoot ?: return null
+            val suffix = withoutTrailingSlash.removePrefix("${com.example.filecommander.util.PathTokens.STORAGE_TOKEN}/")
+            val segments = suffix.split('/')
+            if (segments.any { it.isEmpty() || it == "." || it == ".." }) {
+              return null
+            }
+            val candidate = storage.resolve(segments.joinToString("/")).toAbsolutePath().normalize()
+            if (!candidate.startsWith(storage) || candidate == storage) {
+              return null
+            }
+            candidate
+          }
+          withoutTrailingSlash.startsWith("/") -> {
+            val storage = storageRoot ?: return null
+            val rawSegments = withoutTrailingSlash.removePrefix("/").split('/')
+            if (rawSegments.any { it.isEmpty() || it == "." || it == ".." }) {
+              return null
+            }
+            val candidate = java.nio.file.Paths.get(withoutTrailingSlash).toAbsolutePath().normalize()
+            if (!candidate.startsWith(storage) || candidate == storage) {
+              return null
+            }
+            candidate
+          }
+          else -> {
+            val segments = withoutTrailingSlash.split('/')
+            if (segments.any { it.isEmpty() || it == "." || it == ".." }) {
+              return null
+            }
+            val candidate = normalizedRoot.resolve(segments.joinToString("/")).toAbsolutePath().normalize()
+            if (!candidate.startsWith(normalizedRoot) || candidate == normalizedRoot) {
+              return null
+            }
+            candidate
+          }
+        }
+      } catch (_: Exception) {
+        return null
+      }
+
+    if (storageRoot != null && resolved == storageRoot) return null
+    if (unifiedTrashRoot != null && resolved.startsWith(unifiedTrashRoot)) return null
+    if (notesFile != null && (resolved == notesFile || resolved.startsWith(notesFile))) return null
+
+    // Reject hidden dot-folders under the effective root boundary (not JUnit temp ancestors).
+    val relForHiddenCheck: Path? =
+      when {
+        storageRoot != null && resolved.startsWith(storageRoot) -> storageRoot.relativize(resolved)
+        resolved.startsWith(normalizedRoot) -> normalizedRoot.relativize(resolved)
+        else -> null
+      }
+    if (relForHiddenCheck != null) {
+      for (i in 0 until relForHiddenCheck.nameCount) {
+        if (relForHiddenCheck.getName(i).toString().startsWith(".")) {
+          return null
+        }
+      }
+    }
+
+    val guardCheck = com.example.filecommander.ui.common.FolderGuard.check(resolved)
+    if (!guardCheck.allowed) {
       return null
     }
 
-    val candidate = segments.joinToString("/")
-    return try {
-      val normalizedRoot = root.toAbsolutePath().normalize()
-      val resolved = normalizedRoot.resolve(candidate).normalize()
-      if (resolved.startsWith(normalizedRoot) && resolved != normalizedRoot) {
-        candidate
-      } else {
-        null
+    return resolved
+  }
+
+  /**
+   * Validates and canonicalizes a destination string for AI plans and review UI:
+   * - `{STORAGE}/...` inputs stay tokenized (`{STORAGE}/...`)
+   * - relative inputs stay relative to [root]
+   * - absolute inputs inside [root] become relative; outside [root] under storage become `{STORAGE}/...`
+   */
+  fun sanitizeDestination(root: Path, rawDest: String?): String? {
+    val resolved = resolveDestination(root, rawDest) ?: return null
+    val trimmed = rawDest?.trim()?.replace('\\', '/') ?: return null
+    val normalizedRoot = root.toAbsolutePath().normalize()
+    return when {
+      com.example.filecommander.util.PathTokens.isTokenized(trimmed) -> {
+        com.example.filecommander.util.PathTokens.toTokenized(resolved)
       }
-    } catch (_: Exception) {
+      trimmed.startsWith("/") -> {
+        if (resolved.startsWith(normalizedRoot) && resolved != normalizedRoot) {
+          normalizedRoot.relativize(resolved).toString().replace('\\', '/').trim('/')
+        } else {
+          com.example.filecommander.util.PathTokens.toTokenized(resolved)
+        }
+      }
+      else -> {
+        normalizedRoot.relativize(resolved).toString().replace('\\', '/').trim('/')
+      }
+    }
+  }
+
+  /**
+   * Validates and normalizes a strictly relative destination directory path beneath [root].
+   * Returns `null` if blank, tokenized, absolute, contains empty segments, contains `.` or `..`,
+   * points to trash/hidden/notes paths, or escapes [root].
+   */
+  fun sanitizeDestRelative(root: Path, rawDest: String?): String? {
+    val trimmed = rawDest?.trim() ?: return null
+    if (trimmed.isEmpty() || trimmed.any { it.code < 0x20 }) {
+      return null
+    }
+    val normalizedSlashes = trimmed.replace('\\', '/')
+    if (
+      normalizedSlashes.startsWith("/") ||
+        WINDOWS_DRIVE_PREFIX.matches(normalizedSlashes) ||
+        com.example.filecommander.util.PathTokens.isTokenized(normalizedSlashes)
+    ) {
+      return null
+    }
+    val resolved = resolveDestination(root, normalizedSlashes) ?: return null
+    val normalizedRoot = root.toAbsolutePath().normalize()
+    return if (resolved.startsWith(normalizedRoot) && resolved != normalizedRoot) {
+      normalizedRoot.relativize(resolved).toString().replace('\\', '/').trim('/')
+    } else {
       null
     }
   }

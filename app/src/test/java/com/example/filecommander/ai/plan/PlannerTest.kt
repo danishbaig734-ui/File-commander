@@ -1,11 +1,19 @@
 package com.example.filecommander.ai.plan
 
 import com.example.filecommander.ai.FileEntry
+import com.example.filecommander.data.Condition
+import com.example.filecommander.data.ConflictPolicy
+import com.example.filecommander.data.Rule as FileRule
+import com.example.filecommander.util.FolderNoteStore
+import com.example.filecommander.util.PathTokens
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -15,6 +23,11 @@ import org.junit.rules.TemporaryFolder
 class PlannerTest {
 
   @get:Rule val tempFolder = TemporaryFolder()
+
+  @After
+  fun tearDown() {
+    PathTokens.setStorageRootForTest(null)
+  }
 
   private fun createRealEntries(root: Path, count: Int): List<FileEntry> =
     (1..count).map { id ->
@@ -49,7 +62,7 @@ class PlannerTest {
           """
           {
             "summary": "Sorted PDFs into Documents.",
-            "folders": ["Documents"],
+            "folders": [{"path": "Documents", "caption": "PDF documents"}],
             "actions": [
               {"id": 1, "action": "move", "dest": "Documents", "reason": "PDF document"},
               {"id": 2, "action": "rename", "newName": "Notes: Final?.pdf", "reason": "Clean title"},
@@ -162,4 +175,125 @@ class PlannerTest {
     assertTrue(plan.actions.isEmpty())
     assertTrue(plan.failedBatches.isEmpty())
   }
+
+  @Test
+  fun `plan accepts STORAGE folder captions and resolves enabled ruleApplications deduped`() =
+    runTest {
+      val storage = tempFolder.newFolder("StoragePlanner").toPath().toAbsolutePath().normalize()
+      val download = storage.resolve("Download")
+      val scanExtra = storage.resolve("DocsSource")
+      val pdfDest = storage.resolve("PDFs")
+      Files.createDirectories(download)
+      Files.createDirectories(scanExtra)
+      Files.createDirectories(pdfDest)
+      PathTokens.setStorageRootForTest(storage)
+
+      val apkFile = download.resolve("myapp.apk")
+      val existingPdf = download.resolve("already_planned.pdf")
+      val extraPdf = scanExtra.resolve("rule_match.pdf")
+      Files.writeString(apkFile, "apk")
+      Files.writeString(existingPdf, "pdf1")
+      Files.writeString(extraPdf, "pdf2")
+
+      val entries =
+        listOf(
+          FileEntry(1, apkFile, "myapp.apk", 1024L, 0L),
+          FileEntry(2, existingPdf, "already_planned.pdf", 1024L, 0L),
+        )
+
+      val enabledRule =
+        FileRule(
+          id = "r1",
+          name = "PDFs",
+          enabled = true,
+          sourceFolders = listOf(download.toString(), scanExtra.toString()),
+          recursive = true,
+          destinationFolder = pdfDest.toString(),
+          conflictPolicy = ConflictPolicy.SKIP,
+          conditions = listOf(Condition.ExtensionIn(setOf("pdf"))),
+        )
+      val disabledRule =
+        FileRule(
+          id = "r2",
+          name = "OldArchive",
+          enabled = false,
+          sourceFolders = listOf(download.toString()),
+          destinationFolder = storage.resolve("Archive").toString(),
+          conditions = listOf(Condition.ExtensionIn(setOf("zip"))),
+        )
+
+      var capturedPayload = ""
+      val planner = Planner { _, user, _ ->
+        capturedPayload = user.substringBefore("\n\nThis is batch")
+        Result.success(
+          """
+          {
+            "summary": "Grouped apps and applied PDFs rule.",
+            "folders": [
+              {"path": "{STORAGE}/APKs/Apps", "caption": "app installers grouped by type"}
+            ],
+            "folderCaptions": [],
+            "ruleApplications": [
+              {"ruleName": "PDFs", "reason": "Move PDFs via rule"},
+              {"ruleName": "OldArchive", "reason": "Try disabled"},
+              {"ruleName": "MissingRule", "reason": "Try missing"}
+            ],
+            "actions": [
+              {"id": 1, "action": "move", "dest": "{STORAGE}/APKs/Apps", "reason": "APK file"},
+              {"id": 2, "action": "keep", "reason": "Already handled by AI"}
+            ],
+            "unrecognized": []
+          }
+          """
+            .trimIndent()
+        )
+      }
+
+      val plan =
+        planner.plan(
+          root = download,
+          entries = entries,
+          userInstruction = "Apply PDFs rule and group APKs",
+          existingRules = listOf(enabledRule, disabledRule),
+          scanRule = { listOf(existingPdf, extraPdf) },
+        )
+
+      // existingRules (including disabled) included in payload
+      val parsedPayload = Json.parseToJsonElement(capturedPayload).jsonObject
+      val sentRuleNames =
+        parsedPayload["existingRules"]!!.jsonArray.map {
+          it.jsonObject["name"]!!.jsonPrimitive.content
+        }
+      assertEquals(listOf("PDFs", "OldArchive"), sentRuleNames)
+
+      // Folder caption preserved
+      assertEquals(
+        "app installers grouped by type",
+        plan.folderCaptions["{STORAGE}/APKs/Apps"],
+      )
+
+      // Enabled rule applied once, extra file injected, already_planned.pdf deduped
+      assertEquals(listOf("PDFs"), plan.rulesApplied)
+      assertEquals(1, plan.extraEntries.size)
+      assertEquals(extraPdf, plan.extraEntries.single().path)
+
+      val ruleAction = plan.actions.single { it.fromRuleName == "PDFs" }
+      assertEquals(ActionType.MOVE, ruleAction.type)
+      assertEquals("{STORAGE}/PDFs", ruleAction.destRelative)
+      assertEquals(ConflictPolicy.SKIP, ruleAction.conflictPolicy)
+      assertEquals(scanExtra.toString(), ruleAction.pruneBoundaryPath)
+      assertEquals("from rule: PDFs", plan.folderCaptions["{STORAGE}/PDFs"])
+
+      // Disabled and missing rules rejected cleanly
+      assertEquals(2, plan.rejections.size)
+      assertTrue(plan.rejections.any { it.reason.contains("disabled", ignoreCase = true) })
+      assertTrue(plan.rejections.any { it.reason.contains("not found", ignoreCase = true) })
+
+      // Verify FolderNoteStore round-trip
+      FolderNoteStore.saveMerged(plan.folderCaptions)
+      assertEquals(
+        "app installers grouped by type",
+        FolderNoteStore.getCaption("{STORAGE}/APKs/Apps"),
+      )
+    }
 }

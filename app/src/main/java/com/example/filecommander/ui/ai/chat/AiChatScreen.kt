@@ -1,5 +1,11 @@
 package com.example.filecommander.ui.ai.chat
 
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.speech.RecognizerIntent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -36,6 +42,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -57,6 +64,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,6 +74,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -82,6 +91,7 @@ import com.example.filecommander.ai.trash.TrashManager
 import com.example.filecommander.ui.ai.AiSettingsActionIcon
 import com.example.filecommander.ui.common.FolderPickerDialog
 import java.io.File
+import kotlinx.coroutines.launch
 
 /**
  * Chat-style AI Organize screen with a subtle animated idle gradient that switches cleanly to a
@@ -128,6 +138,54 @@ fun AiChatScreen(
   var showFolderPicker by remember { mutableStateOf(false) }
   val snackbarHostState = remember { SnackbarHostState() }
   val listState = rememberLazyListState()
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  val voicePrompt = stringResource(R.string.ai_chat_voice_prompt)
+  val voiceUnavailableMsg = stringResource(R.string.ai_chat_voice_unavailable)
+  val voiceNoSpeechMsg = stringResource(R.string.ai_chat_voice_no_speech)
+
+  val speechLauncher =
+    rememberLauncherForActivityResult(
+      contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+      when (result.resultCode) {
+        Activity.RESULT_OK -> {
+          val spoken =
+            result.data
+              ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+              ?.firstOrNull()
+              ?.trim()
+          if (!spoken.isNullOrBlank()) {
+            viewModel.onInputChanged(spoken)
+          } else {
+            scope.launch { snackbarHostState.showSnackbar(voiceNoSpeechMsg) }
+          }
+        }
+        Activity.RESULT_CANCELED -> Unit
+        else -> Unit
+      }
+    }
+
+  val launchVoiceInput: () -> Unit = {
+    val intent =
+      Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+        putExtra(
+          RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+          RecognizerIntent.LANGUAGE_MODEL_FREE_FORM,
+        )
+        putExtra(RecognizerIntent.EXTRA_PROMPT, voicePrompt)
+        putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+      }
+    if (intent.resolveActivity(context.packageManager) == null) {
+      scope.launch { snackbarHostState.showSnackbar(voiceUnavailableMsg) }
+    } else {
+      try {
+        speechLauncher.launch(intent)
+      } catch (_: ActivityNotFoundException) {
+        scope.launch { snackbarHostState.showSnackbar(voiceUnavailableMsg) }
+      }
+    }
+  }
 
   DisposableEffect(lifecycleOwner, viewModel, consumeReviewOutcome) {
     viewModel.refreshTrashSummary()
@@ -314,6 +372,7 @@ fun AiChatScreen(
           value = input,
           isPlanning = isPlanning,
           onValueChange = viewModel::onInputChanged,
+          onVoiceClick = launchVoiceInput,
           onSend = viewModel::sendPrompt,
           modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
         )
@@ -410,10 +469,12 @@ private fun ChatInputBar(
   value: String,
   isPlanning: Boolean,
   onValueChange: (String) -> Unit,
+  onVoiceClick: () -> Unit,
   onSend: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val canSend = value.isNotBlank() && !isPlanning
+  val canUseVoice = !isPlanning
 
   Surface(
     shape = RoundedCornerShape(28.dp),
@@ -425,7 +486,7 @@ private fun ChatInputBar(
     Row(
       modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
       verticalAlignment = Alignment.Bottom,
-      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
       Box(
         modifier = Modifier.weight(1f).heightIn(min = 44.dp).padding(vertical = 10.dp),
@@ -457,6 +518,24 @@ private fun ChatInputBar(
               },
             ),
           modifier = Modifier.fillMaxWidth().testTag("ai_chat_input"),
+        )
+      }
+
+      IconButton(
+        onClick = onVoiceClick,
+        enabled = canUseVoice,
+        modifier = Modifier.padding(bottom = 2.dp).testTag("ai_chat_voice_button"),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.Mic,
+          contentDescription = stringResource(R.string.cd_voice_input),
+          tint =
+            if (canUseVoice) {
+              MaterialTheme.colorScheme.onSurfaceVariant
+            } else {
+              MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+            },
+          modifier = Modifier.size(22.dp),
         )
       }
 

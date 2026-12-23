@@ -329,8 +329,25 @@
     <string name="review_discard_body">Your review changes will be lost if you go back.</string>
     <string name="review_discard_confirm">Discard</string>
     <string name="review_keep_reviewing">Keep reviewing</string>
-    <string name="review_dest_outside_root">Destination must stay inside the selected root folder.</string>
-    <string name="review_new_folder_picker_title">Choose destination subfolder</string>
+    <string name="review_dest_outside_root">Choose a valid folder inside storage (not Trash, Android/data, Android/obb, or hidden folders).</string>
+    <string name="review_new_folder_picker_title">Choose destination folder</string>
+    <string name="review_dest_dialog_title">Destination folder</string>
+    <string name="review_dest_full_path_label">Full path</string>
+    <string name="review_dest_change_folder">Change folder…</string>
+    <string name="review_dest_quick_folders">Plan folders</string>
+    <string name="review_caption_edit_title">Folder caption</string>
+    <string name="review_caption_label">One-line caption</string>
+    <string name="review_caption_placeholder">e.g. app installers grouped by type</string>
+    <string name="review_caption_helper">Single line, up to 10 words / 64 characters</string>
+    <string name="review_caption_edit_action">Edit caption</string>
+    <string name="review_caption_add_action">Add caption</string>
+    <string name="review_caption_save">Save</string>
+    <string name="review_tags_toggle">#tag</string>
+    <string name="cd_toggle_folder_captions">Toggle folder captions</string>
+    <string name="review_rule_badge">Rule: %1$s</string>
+    <string name="review_caption_tap_to_edit">Add caption</string>
+    <string name="cd_edit_folder_caption">Edit caption for %1$s</string>
+    <string name="cd_destination_options">Destination options for %1$s</string>
 
     <!-- AI Apply Service & Progress Screen -->
     <string name="notification_channel_ai_apply_name">AI Organize</string>
@@ -415,6 +432,13 @@
     <string name="ai_chat_planning_failed">Planning failed — please try again</string>
     <string name="ai_chat_plan_missing">Plan is no longer available. Please run again.</string>
     <string name="ai_chat_choose_valid_subfolder">Choose a valid subfolder first</string>
+    <string name="ai_chat_rules_applied">Rules: %1$s</string>
+    <string name="ai_chat_tags_toggle_show">#tags (%1$d)</string>
+    <string name="ai_chat_tags_toggle_hide">Hide #tags</string>
+    <string name="cd_voice_input">Voice input</string>
+    <string name="ai_chat_voice_prompt">Describe how to organize these files…</string>
+    <string name="ai_chat_voice_unavailable">Speech recognition is not available on this device</string>
+    <string name="ai_chat_voice_no_speech">No speech recognized</string>
 
     <!-- About / Hub Tab -->
     <string name="nav_about">About</string>
